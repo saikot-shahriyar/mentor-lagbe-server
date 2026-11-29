@@ -3,12 +3,19 @@ import { z } from "zod";
 
 const envSchema = z.object({
     PORT: z.coerce.number().default(5000),
-
+    NODE_ENV: z.string().min(1),
     CLIENT_URL: z.string().url(),
-
+    SERVER_URL: z.string().url(),
     MONGODB_URI: z.string().min(1),
-
     DB_NAME: z.string().min(1),
+    BETTER_AUTH_SECRET: z.string().min(1),
+    BETTER_AUTH_URL: z.string().url(),
+    JWT_SECRET: z.string().min(1),
+    JWT_EXPIRES_IN: z.string().min(1),
+    STRIPE_SECRET_KEY: z.string().min(0), // placeholder allowed in dev
+    STRIPE_WEBHOOK_SECRET: z.string().min(0), // placeholder allowed in dev
+    IMGBB_API_KEY: z.string().min(0), // placeholder allowed in dev
+    USE_CUSTOM_DNS: z.enum(["true", "false"]).default("false"),
 });
 
 const result = envSchema.safeParse(process.env);
