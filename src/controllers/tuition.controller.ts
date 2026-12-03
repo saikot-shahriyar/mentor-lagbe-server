@@ -1,7 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { getDB } from "../config/db.js";
 
-const DEFAULT_LIMIT = 6;
 const MAX_LIMIT = 50;
 
 /**
@@ -18,15 +17,21 @@ export async function getPublicTuitions(
         const limit =
             Number.isFinite(parsedLimit) && parsedLimit > 0
                 ? Math.min(Math.floor(parsedLimit), MAX_LIMIT)
-                : DEFAULT_LIMIT;
+                : undefined;
 
         const db = getDB();
-        const tuitions = await db
-            .collection("tuitions")
-            .find({ approvalStatus: "approved", isActive: true })
-            .sort({ createdAt: -1 })
-            .limit(limit)
-            .toArray();
+        const tuitions = limit
+            ? await db
+                  .collection("tuitions")
+                  .find({ approvalStatus: "approved", isActive: true })
+                  .sort({ createdAt: -1 })
+                  .limit(limit)
+                  .toArray()
+            : await db
+                  .collection("tuitions")
+                  .find({ approvalStatus: "approved", isActive: true })
+                  .sort({ createdAt: -1 })
+                  .toArray();
 
         res.json({
             success: true,
