@@ -16,6 +16,9 @@ const envSchema = z.object({
     STRIPE_WEBHOOK_SECRET: z.string().min(0), // placeholder allowed in dev
     IMGBB_API_KEY: z.string().min(0), // placeholder allowed in dev
     USE_CUSTOM_DNS: z.enum(["true", "false"]).default("false"),
+    // Seed script only. Optional so normal server startup is unaffected.
+    SEED_USER_PASSWORD: z.string().optional(),
+    SEED_ALLOW_PRODUCTION: z.string().optional(),
 });
 
 const result = envSchema.safeParse(process.env);
