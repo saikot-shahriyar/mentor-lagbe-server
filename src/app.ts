@@ -1,6 +1,11 @@
-import express from "express";
+import express, { Request, Response, NextFunction } from "express";
 import cors from "cors";
+import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
+import { auth } from "./lib/auth.js";
+import jwtRoutes from "./routes/jwt.routes.js";
+import statsRoutes from "./routes/stats.routes.js";
+import tuitionRoutes from "./routes/tuition.routes.js";
 
 const app = express();
 
@@ -8,23 +13,47 @@ app.use(
     cors({
         origin: env.CLIENT_URL,
         credentials: true,
-    })
+    }),
 );
+
+// BetterAuth MUST come before express.json()
+app.all("/api/auth/*splat", toNodeHandler(auth));
 
 app.use(express.json());
 
 app.get("/", (_req, res) => {
-    res.json({
-        success: true,
-        message: "MentorLagbe API is running",
-    });
+    res.json({ success: true, message: "MentorLagbe API is running" });
 });
 
 app.get("/api/health", (_req, res) => {
-    res.status(200).json({
-        success: true,
-        message: "Server is healthy",
-    });
+    res.json({ success: true, message: "Server is healthy" });
 });
+
+app.use("/api/jwt", jwtRoutes);
+app.use("/api/tuitions", tuitionRoutes);
+app.use("/api/stats", statsRoutes);
+
+app.use((_req, res) => {
+    res.status(404).json({ success: false, message: "Route not found" });
+});
+
+app.use(
+    (
+        err: Error & { status?: number; statusCode?: number },
+        _req: Request,
+        res: Response,
+        next: NextFunction,
+    ) => {
+        const status = err.status ?? err.statusCode ?? 500;
+        if (res.headersSent) {
+            next(err);
+            return;
+        }
+        res.status(status).json({
+            success: false,
+            message: status >= 500 ? "Internal server error" : err.message,
+        });
+    },
+);
 
 export default app;

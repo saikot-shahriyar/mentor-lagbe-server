@@ -3,7 +3,9 @@ import { connectDB } from "./config/db.js";
 import { env } from "./config/env.js";
 import { setServers } from "node:dns";
 
-setServers(["8.8.8.8", "8.8.4.4"]);
+if (env.USE_CUSTOM_DNS === "true") {
+    setServers(["8.8.8.8", "8.8.4.4"]);
+}
 
 async function startServer() {
     try {

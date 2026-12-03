@@ -1,0 +1,67 @@
+import { betterAuth } from "better-auth";
+import { APIError } from "better-auth/api";
+import { mongodbAdapter } from "@better-auth/mongo-adapter";
+import { db, mongoClient } from "../config/db.js";
+import { env } from "../config/env.js";
+
+const ALLOWED_SIGNUP_ROLES = ["student", "tutor"];
+const isProd = env.NODE_ENV === "production";
+
+export const auth = betterAuth({
+    baseURL: env.BETTER_AUTH_URL,
+    secret: env.BETTER_AUTH_SECRET,
+    trustedOrigins: [env.CLIENT_URL],
+
+    database: mongodbAdapter(db, { client: mongoClient }),
+
+    // BetterAuth "user" model -> our "users" collection
+    user: {
+        modelName: "users",
+        additionalFields: {
+            role: {
+                type: "string",
+                required: false,
+                defaultValue: "student",
+                input: true, // client may send it, we validate below
+            },
+            plan: {
+                type: "string",
+                required: false,
+                defaultValue: "free",
+                input: false, // client can NEVER set this
+            },
+            phone: { type: "string", required: false, input: true },
+            bio: { type: "string", required: false, input: true },
+        },
+    },
+
+    emailAndPassword: {
+        enabled: true,
+        minPasswordLength: 8,
+        requireEmailVerification: false,
+        autoSignIn: true,
+    },
+
+    databaseHooks: {
+        user: {
+            create: {
+                before: async (user) => {
+                    const role = (user as { role?: string }).role ?? "student";
+                    if (!ALLOWED_SIGNUP_ROLES.includes(role)) {
+                        throw new APIError("BAD_REQUEST", {
+                            message: "Invalid role. Only student or tutor is allowed.",
+                        });
+                    }
+                    return { data: { ...user, role, plan: "free" } };
+                },
+            },
+        },
+    },
+
+    // Needed only when client and server are on different domains in production
+    advanced: {
+        defaultCookieAttributes: isProd
+            ? { sameSite: "none", secure: true }
+            : undefined,
+    },
+});

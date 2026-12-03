@@ -1,30 +1,20 @@
 import { MongoClient, Db } from "mongodb";
 import { env } from "./env.js";
 
-const client = new MongoClient(env.MONGODB_URI);
+export const mongoClient = new MongoClient(env.MONGODB_URI);
+export const db: Db = mongoClient.db(env.DB_NAME);
 
-let database: Db | null = null;
+let connected = false;
 
 export async function connectDB(): Promise<Db> {
-    if (database) {
-        return database;
+    if (!connected) {
+        await mongoClient.connect();
+        connected = true;
+        console.log(`MongoDB connected: ${env.DB_NAME}`);
     }
-
-    await client.connect();
-
-    database = client.db(env.DB_NAME);
-
-    console.log(`MongoDB connected: ${env.DB_NAME}`);
-
-    return database;
+    return db;
 }
 
 export function getDB(): Db {
-    if (!database) {
-        throw new Error(
-            "Database is not connected. Call connectDB() first."
-        );
-    }
-
-    return database;
+    return db;
 }
