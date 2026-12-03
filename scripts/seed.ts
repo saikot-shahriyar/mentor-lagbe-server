@@ -1,6 +1,7 @@
 import "dotenv/config";
 
 import { createHash, randomBytes } from "node:crypto";
+import { setServers } from "node:dns";
 import { ObjectId } from "mongodb";
 
 import type { Db } from "mongodb";
@@ -732,6 +733,13 @@ async function run(): Promise<void> {
 
     const { env } = await import("../src/config/env.js");
     logStep(`Environment: ${env.NODE_ENV}`);
+
+    // Match the server's MongoDB Atlas SRV resolution behaviour. This must run
+    // before the database module is imported or a connection is attempted.
+    if (env.USE_CUSTOM_DNS === "true") {
+        setServers(["8.8.8.8", "8.8.4.4"]);
+        logDetail("Custom DNS configured: Google Public DNS");
+    }
 
     assertProductionSafety(env);
 

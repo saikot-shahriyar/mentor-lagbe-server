@@ -12,6 +12,7 @@ export async function connectDB(): Promise<Db> {
         connected = true;
         console.log(`MongoDB connected: ${env.DB_NAME}`);
     }
+
     return db;
 }
 

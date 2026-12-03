@@ -1,10 +1,13 @@
+import { setServers } from "node:dns";
+
 import app from "./app.js";
 import { connectDB } from "./config/db.js";
 import { env } from "./config/env.js";
-import { setServers } from "node:dns";
 
+// Configure custom DNS before connecting to MongoDB
 if (env.USE_CUSTOM_DNS === "true") {
     setServers(["8.8.8.8", "8.8.4.4"]);
+    console.log("Custom DNS configured: Google Public DNS");
 }
 
 async function startServer() {
@@ -18,7 +21,6 @@ async function startServer() {
         });
     } catch (error) {
         console.error("Failed to start server:", error);
-
         process.exit(1);
     }
 }
