@@ -4,8 +4,13 @@ import { mongodbAdapter } from "@better-auth/mongo-adapter";
 import { db, mongoClient } from "../config/db.js";
 import { env } from "../config/env.js";
 
-const ALLOWED_SIGNUP_ROLES = ["student", "tutor"];
+const ALLOWED_SIGNUP_ROLES = ["student", "tutor"] as const;
 const isProd = env.NODE_ENV === "production";
+
+type SignupRole = (typeof ALLOWED_SIGNUP_ROLES)[number];
+
+const isAllowedSignupRole = (role: string): role is SignupRole =>
+    ALLOWED_SIGNUP_ROLES.includes(role as SignupRole);
 
 export const auth = betterAuth({
     baseURL: env.BETTER_AUTH_URL,
@@ -22,7 +27,7 @@ export const auth = betterAuth({
                 type: "string",
                 required: false,
                 defaultValue: "student",
-                input: true, // client may send it, we validate below
+                input: true, // client may send it on signup; we validate below
             },
             plan: {
                 type: "string",
@@ -46,13 +51,37 @@ export const auth = betterAuth({
         user: {
             create: {
                 before: async (user) => {
-                    const role = (user as { role?: string }).role ?? "student";
-                    if (!ALLOWED_SIGNUP_ROLES.includes(role)) {
+                    const role = (user as { role?: unknown }).role ?? "student";
+
+                    if (typeof role !== "string" || !isAllowedSignupRole(role)) {
                         throw new APIError("BAD_REQUEST", {
-                            message: "Invalid role. Only student or tutor is allowed.",
+                            message:
+                                "Invalid role. Public registration allows only student or tutor.",
                         });
                     }
+
+                    // Never trust client-supplied plan during registration.
                     return { data: { ...user, role, plan: "free" } };
+                },
+            },
+            update: {
+                before: async (data) => {
+                    // Privilege escalation guard: role/plan changes are server-only.
+                    // Trusted admin/payment flows must use direct DB updates, not BetterAuth update endpoints.
+                    if ("role" in data) {
+                        throw new APIError("BAD_REQUEST", {
+                            message: "User role cannot be changed through this endpoint.",
+                        });
+                    }
+
+                    if ("plan" in data) {
+                        throw new APIError("BAD_REQUEST", {
+                            message:
+                                "Subscription plan cannot be changed through this endpoint.",
+                        });
+                    }
+
+                    return { data };
                 },
             },
         },

@@ -19,6 +19,10 @@ const envSchema = z.object({
     // Seed script only. Optional so normal server startup is unaffected.
     SEED_USER_PASSWORD: z.string().optional(),
     SEED_ALLOW_PRODUCTION: z.string().optional(),
+    // Admin bootstrap script only. Optional so normal server startup is unaffected.
+    ADMIN_NAME: z.string().optional(),
+    ADMIN_EMAIL: z.string().optional(),
+    ADMIN_BOOTSTRAP_PASSWORD: z.string().optional(),
 });
 
 const result = envSchema.safeParse(process.env);
