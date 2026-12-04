@@ -8,6 +8,7 @@ import applicationRoutes from "./routes/application.routes.js";
 import jwtRoutes from "./routes/jwt.routes.js";
 import statsRoutes from "./routes/stats.routes.js";
 import tuitionRoutes from "./routes/tuition.routes.js";
+import tutorRoutes from "./routes/tutor.routes.js";
 
 const app = express();
 
@@ -36,6 +37,7 @@ app.use("/api/tuitions", tuitionRoutes);
 app.use("/api/stats", statsRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/applications", applicationRoutes);
+app.use("/api/tutor", tutorRoutes);
 
 app.use((_req, res) => {
     res.status(404).json({ success: false, message: "Route not found" });
