@@ -20,6 +20,7 @@ type AuthUserDoc = {
     name?: string;
     email?: string;
     role?: string;
+    plan?: "free" | "pro" | string;
 };
 
 type TuitionDoc = {
@@ -28,6 +29,7 @@ type TuitionDoc = {
     subject?: string;
     monthlyFee?: number;
     tutorEmail?: string;
+    tutorName?: string;
     approvalStatus?: string;
     isActive?: boolean;
 };
@@ -44,7 +46,7 @@ export type ApplicationDocument = {
     studentPhone: string;
     preferredSchedule: string;
     studentNote: string;
-    status: "pending";
+    status: "pending" | "accepted" | "rejected";
     appliedAt: Date;
 };
 
@@ -80,7 +82,7 @@ async function getAuthenticatedStudent(req: Request): Promise<AuthUserDoc | null
     const db = getDB();
     const user = await db.collection<AuthUserDoc>("users").findOne(
         { _id: objectId },
-        { projection: { _id: 1, name: 1, email: 1, role: 1 } },
+        { projection: { _id: 1, name: 1, email: 1, role: 1, plan: 1 } },
     );
 
     if (!user) return null;
@@ -88,6 +90,10 @@ async function getAuthenticatedStudent(req: Request): Promise<AuthUserDoc | null
     if (typeof user.email !== "string" || !user.email.trim()) return null;
     if (typeof user.name !== "string" || !user.name.trim()) return null;
     return user;
+}
+
+function normalizeEmail(email: string): string {
+    return email.trim().toLowerCase();
 }
 
 export async function createApplication(
@@ -164,7 +170,7 @@ export async function createApplication(
             monthlyFee,
             tutorEmail,
             studentName: student.name!.trim(),
-            studentEmail: student.email!.trim().toLowerCase(),
+            studentEmail: normalizeEmail(student.email!),
             studentPhone: parsed.data.studentPhone.trim(),
             preferredSchedule: parsed.data.preferredSchedule.trim(),
             studentNote: (parsed.data.studentNote ?? "").trim(),
@@ -189,6 +195,176 @@ export async function createApplication(
             success: true,
             message: "Application submitted successfully.",
             data: application,
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function getMyApplications(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+): Promise<void> {
+    try {
+        const student = await getAuthenticatedStudent(req);
+        if (!student) {
+            res.status(403).json({
+                success: false,
+                message: "Forbidden: valid student account required.",
+            });
+            return;
+        }
+
+        const studentEmail = normalizeEmail(student.email!);
+        const db = getDB();
+        const applications = await db
+            .collection<ApplicationDocument>("applications")
+            .find({ studentEmail })
+            .sort({ appliedAt: -1, _id: -1 })
+            .toArray();
+
+        // Enrich with tutorName for UI display (applications collection doesn't store tutorName).
+        const tutorEmails = [...new Set(applications.map((a) => a.tutorEmail).filter(Boolean))];
+        const tuitionIds = [...new Set(applications.map((a) => a.tuitionId).filter(Boolean))]
+            .map((id) => toObjectId(id))
+            .filter((id): id is ObjectId => id !== null);
+
+        const [tutors, tuitions] = await Promise.all([
+            tutorEmails.length
+                ? db.collection<{ email?: string; name?: string }>("users")
+                    .find({ email: { $in: tutorEmails } }, { projection: { _id: 0, email: 1, name: 1 } })
+                    .toArray()
+                : Promise.resolve([]),
+            tuitionIds.length
+                ? db.collection<{ _id: ObjectId; tutorName?: string; tutorEmail?: string }>("tuitions")
+                    .find({ _id: { $in: tuitionIds } }, { projection: { _id: 1, tutorName: 1, tutorEmail: 1 } })
+                    .toArray()
+                : Promise.resolve([]),
+        ]);
+
+        const tutorNameByEmail = new Map<string, string>();
+        for (const t of tutors) {
+            if (typeof t.email === "string" && typeof t.name === "string" && t.name.trim()) {
+                tutorNameByEmail.set(t.email.toLowerCase(), t.name.trim());
+            }
+        }
+        const tuitionById = new Map(tuitions.map((t) => [t._id.toHexString(), t]));
+
+        const data = applications.map((app) => {
+            const tuition = tuitionById.get(app.tuitionId);
+            const tutorName =
+                (typeof tuition?.tutorName === "string" && tuition.tutorName.trim()) ||
+                tutorNameByEmail.get(app.tutorEmail) ||
+                "Tutor";
+            return { ...app, tutorName };
+        });
+
+        res.json({
+            success: true,
+            message: "Applications fetched successfully.",
+            data,
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function getMyApplicationsOverview(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+): Promise<void> {
+    try {
+        const student = await getAuthenticatedStudent(req);
+        if (!student) {
+            res.status(403).json({
+                success: false,
+                message: "Forbidden: valid student account required.",
+            });
+            return;
+        }
+
+        const studentEmail = normalizeEmail(student.email!);
+        const db = getDB();
+
+        const [totalAppliedTuitions, acceptedApplications, pendingApplications, user] = await Promise.all([
+            db.collection<ApplicationDocument>("applications").countDocuments({ studentEmail }),
+            db.collection<ApplicationDocument>("applications").countDocuments({ studentEmail, status: "accepted" }),
+            db.collection<ApplicationDocument>("applications").countDocuments({ studentEmail, status: "pending" }),
+            db.collection<AuthUserDoc>("users").findOne(
+                { _id: student._id },
+                { projection: { plan: 1 } },
+            ),
+        ]);
+
+        const plan = user?.plan === "pro" ? "pro" : "free";
+
+        res.json({
+            success: true,
+            message: "Student overview fetched successfully.",
+            data: {
+                totalAppliedTuitions,
+                acceptedApplications,
+                pendingApplications,
+                currentPlan: plan,
+            },
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function cancelMyPendingApplication(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+): Promise<void> {
+    try {
+        const student = await getAuthenticatedStudent(req);
+        if (!student) {
+            res.status(403).json({
+                success: false,
+                message: "Forbidden: valid student account required.",
+            });
+            return;
+        }
+
+        const rawId = req.params.id;
+        const id = typeof rawId === "string" ? rawId : "";
+        if (!ObjectId.isValid(id)) {
+            res.status(400).json({ success: false, message: "Invalid application id." });
+            return;
+        }
+
+        const studentEmail = normalizeEmail(student.email!);
+        const db = getDB();
+        const applications = db.collection<ApplicationDocument>("applications");
+        const filter = { _id: new ObjectId(id), studentEmail };
+
+        // Atomic ownership + status check: only pending application owned by student can be deleted.
+        const deleted = await applications.findOneAndDelete({ ...filter, status: "pending" });
+        if (deleted) {
+            res.json({
+                success: true,
+                message: "Application cancelled successfully.",
+                data: { _id: deleted._id },
+            });
+            return;
+        }
+
+        const existing = await applications.findOne(filter, { projection: { _id: 1, status: 1 } });
+        if (!existing) {
+            res.status(404).json({
+                success: false,
+                message: "Application not found.",
+            });
+            return;
+        }
+
+        res.status(409).json({
+            success: false,
+            message: "Only pending applications can be cancelled.",
         });
     } catch (error) {
         next(error);
