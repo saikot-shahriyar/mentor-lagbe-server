@@ -3,6 +3,7 @@ import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { auth } from "./lib/auth.js";
+import adminRoutes from "./routes/admin.routes.js";
 import jwtRoutes from "./routes/jwt.routes.js";
 import statsRoutes from "./routes/stats.routes.js";
 import tuitionRoutes from "./routes/tuition.routes.js";
@@ -32,6 +33,7 @@ app.get("/api/health", (_req, res) => {
 app.use("/api/jwt", jwtRoutes);
 app.use("/api/tuitions", tuitionRoutes);
 app.use("/api/stats", statsRoutes);
+app.use("/api/admin", adminRoutes);
 
 app.use((_req, res) => {
     res.status(404).json({ success: false, message: "Route not found" });
