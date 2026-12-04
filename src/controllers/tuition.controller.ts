@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import type { Document } from "mongodb";
+import { ObjectId, type Document } from "mongodb";
 import { getDB } from "../config/db.js";
 
 const DEFAULT_PAGE = 1;
@@ -12,6 +12,13 @@ const MAX_FILTER_LENGTH = 100;
 const ALLOWED_MODES = {
     online: "Online",
     offline: "Offline",
+} as const;
+
+const PUBLIC_TUTOR_PROJECTION = {
+    _id: 0,
+    name: 1,
+    image: 1,
+    bio: 1,
 } as const;
 
 const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
@@ -162,6 +169,69 @@ export async function getPublicTuitions(
                 totalPages,
                 hasPreviousPage: page > 1,
                 hasNextPage: page < totalPages,
+            },
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+/**
+ * Public endpoint: returns details for a single approved and active tuition.
+ * Includes safe public tutor profile fields (no email/auth/private data).
+ */
+export async function getPublicTuitionById(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+) {
+    try {
+        const rawId = req.params.id;
+        const id = typeof rawId === "string" ? rawId : "";
+        if (!ObjectId.isValid(id)) {
+            res.status(400).json({
+                success: false,
+                message: "Invalid tuition id.",
+            });
+            return;
+        }
+
+        const db = getDB();
+        const tuition = await db.collection("tuitions").findOne({
+            _id: new ObjectId(id),
+            approvalStatus: "approved",
+            isActive: true,
+        });
+
+        if (!tuition) {
+            res.status(404).json({
+                success: false,
+                message: "Tuition not found.",
+            });
+            return;
+        }
+
+        let tutor: { name?: string; image?: string | null; bio?: string | null } | null = null;
+        const tutorEmail = typeof tuition.tutorEmail === "string" ? tuition.tutorEmail.trim().toLowerCase() : "";
+        if (tutorEmail) {
+            tutor = await db.collection("users").findOne(
+                { email: tutorEmail },
+                { projection: PUBLIC_TUTOR_PROJECTION },
+            ) as { name?: string; image?: string | null; bio?: string | null } | null;
+        }
+
+        const { tutorEmail: _privateTutorEmail, ...publicTuition } = tuition as Record<string, unknown>;
+
+        res.json({
+            success: true,
+            message: "Tuition details fetched successfully",
+            data: {
+                ...publicTuition,
+                tutor: {
+                    name: tutor?.name ?? (typeof tuition.tutorName === "string" ? tuition.tutorName : undefined),
+                    image: tutor?.image ?? null,
+                    bio: tutor?.bio ?? null,
+                },
             },
         });
     } catch (error) {

@@ -2,7 +2,7 @@ import { Router } from "express";
 import multer, { MulterError } from "multer";
 import type { NextFunction, Request, Response } from "express";
 
-import { getPublicTuitions } from "../controllers/tuition.controller.js";
+import { getPublicTuitionById, getPublicTuitions } from "../controllers/tuition.controller.js";
 import {
     createTuition,
     deleteTuition,
@@ -65,6 +65,10 @@ router.post(
 router.post("/", verifyToken, verifyTutor, createTuition);
 router.get("/my-tuitions", verifyToken, verifyTutor, getMyTuitions);
 router.get("/my-tuitions/:id", verifyToken, verifyTutor, getMyTuitionById);
+
+// Public tuition details (must be after /my-tuitions routes)
+router.get("/:id", getPublicTuitionById);
+
 router.patch("/:id/status", verifyToken, verifyTutor, updateTuitionStatus);
 router.patch("/:id", verifyToken, verifyTutor, updateTuition);
 router.delete("/:id", verifyToken, verifyTutor, deleteTuition);
