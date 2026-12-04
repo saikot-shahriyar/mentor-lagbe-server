@@ -1,6 +1,15 @@
 import "dotenv/config";
 
+import { randomUUID } from "node:crypto";
 import { setServers } from "node:dns";
+import { ObjectId } from "mongodb";
+
+import {
+    ADMIN_BOOTSTRAP_LOCK_ID,
+    ADMIN_BOOTSTRAP_LOCK_KIND,
+    isReservedAdminBootstrapLockId,
+    type AdminBootstrapLockDoc,
+} from "../src/lib/admin-bootstrap-lock.js";
 
 type SeedEnv = (typeof import("../src/config/env.js"))["env"];
 
@@ -11,7 +20,7 @@ type AdminBootstrapConfig = {
 };
 
 type ExistingUser = {
-    _id: unknown;
+    _id: ObjectId | string;
     email?: string;
     role?: string;
     plan?: string;
@@ -19,6 +28,7 @@ type ExistingUser = {
 
 const MINIMUM_ADMIN_PASSWORD_LENGTH = 8;
 const USERS_COLLECTION = "users";
+const LOCK_TTL_MS = 10 * 60 * 1000;
 
 const logStep = (message: string): void => {
     console.log(`[admin-bootstrap] ${message}`);
@@ -31,8 +41,7 @@ const logSuccess = (message: string): void => {
 const normalizeEmail = (value: string): string => value.trim().toLowerCase();
 
 const fail = (message: string): never => {
-    console.error(`[admin-bootstrap] ERROR: ${message}`);
-    process.exit(1);
+    throw new Error(message);
 };
 
 const readRequiredEnv = (value: string | undefined, field: string): string => {
@@ -40,13 +49,18 @@ const readRequiredEnv = (value: string | undefined, field: string): string => {
     if (trimmed) {
         return trimmed;
     }
-    return fail(`${field} is missing. Add it to your .env file before running the admin bootstrap.`);
+    return fail(
+        `${field} is missing. Add it to your .env file before running the admin bootstrap.`,
+    );
 };
 
 const getAdminBootstrapConfig = (env: SeedEnv): AdminBootstrapConfig => {
     const name = readRequiredEnv(env.ADMIN_NAME, "ADMIN_NAME");
     const email = normalizeEmail(readRequiredEnv(env.ADMIN_EMAIL, "ADMIN_EMAIL"));
-    const password = readRequiredEnv(env.ADMIN_BOOTSTRAP_PASSWORD, "ADMIN_BOOTSTRAP_PASSWORD");
+    const password = readRequiredEnv(
+        env.ADMIN_BOOTSTRAP_PASSWORD,
+        "ADMIN_BOOTSTRAP_PASSWORD",
+    );
 
     const emailLooksValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
     if (!emailLooksValid) {
@@ -54,7 +68,9 @@ const getAdminBootstrapConfig = (env: SeedEnv): AdminBootstrapConfig => {
     }
 
     if (password.length < MINIMUM_ADMIN_PASSWORD_LENGTH) {
-        fail(`ADMIN_BOOTSTRAP_PASSWORD must be at least ${MINIMUM_ADMIN_PASSWORD_LENGTH} characters long.`);
+        fail(
+            `ADMIN_BOOTSTRAP_PASSWORD must be at least ${MINIMUM_ADMIN_PASSWORD_LENGTH} characters long.`,
+        );
     }
 
     return { name, email, password };
@@ -72,9 +88,8 @@ const configureDnsIfNeeded = (useCustomDns: boolean): void => {
     logStep("Using custom DNS fallback: 8.8.8.8, 1.1.1.1");
 };
 
-const closeDatabase = async (): Promise<void> => {
-    const { mongoClient } = await import("../src/config/db.js");
-    await mongoClient.close();
+const toObjectId = (id: string): ObjectId | string => {
+    return ObjectId.isValid(id) ? new ObjectId(id) : id;
 };
 
 const main = async (): Promise<void> => {
@@ -90,95 +105,225 @@ const main = async (): Promise<void> => {
     logStep(`Target admin email: ${config.email}`);
     configureDnsIfNeeded(env.USE_CUSTOM_DNS === "true");
 
-    const { connectDB, db } = await import("../src/config/db.js");
-    await connectDB();
-
+    const { connectDB, db, mongoClient } = await import("../src/config/db.js");
+    let dbConnected = false;
+    let lockOwner: string | null = null;
     const users = db.collection<ExistingUser>(USERS_COLLECTION);
+    const lockStore = db.collection<AdminBootstrapLockDoc>(USERS_COLLECTION);
 
-    const existingAdmin = await users.findOne(
-        { role: "admin" },
-        { projection: { _id: 1, email: 1, role: 1 } },
-    );
-
-    if (existingAdmin) {
-        const existingAdminEmail = normalizeEmail(existingAdmin.email ?? "");
-        if (existingAdminEmail === config.email) {
-            logSuccess("Admin account already exists for the configured email. No changes were made.");
+    const releaseLock = async (): Promise<void> => {
+        if (!lockOwner) {
             return;
         }
 
-        logSuccess(
-            `An admin account already exists (${existingAdminEmail || "email unavailable"}). Skipping to prevent multiple initial admin accounts.`,
-        );
-        return;
-    }
+        // Delete only the reserved lock document owned by this process.
+        const result = await lockStore.deleteOne({
+            _id: ADMIN_BOOTSTRAP_LOCK_ID,
+            kind: ADMIN_BOOTSTRAP_LOCK_KIND,
+            owner: lockOwner,
+        });
 
-    const existingUser = await users.findOne(
-        { email: config.email },
-        { projection: { _id: 1, email: 1, role: 1 } },
-    );
+        if (result.deletedCount > 0) {
+            logStep("Bootstrap lock released.");
+        }
 
-    if (existingUser) {
-        fail(
-            `A user with ${config.email} already exists with role "${existingUser.role ?? "unknown"}". Refusing to overwrite an existing account.`,
-        );
-    }
+        lockOwner = null;
+    };
 
-    logStep("Creating admin account through BetterAuth signup (server-side only)...");
+    try {
+        await connectDB();
+        dbConnected = true;
 
-    const { auth } = await import("../src/lib/auth.js");
+        const reportExistingAdmin = async (): Promise<boolean> => {
+            const existingAdmin = await users.findOne(
+                { role: "admin" },
+                { projection: { _id: 1, email: 1, role: 1 } },
+            );
 
-    const result = await auth.api.signUpEmail({
-        body: {
-            name: config.name,
-            email: config.email,
-            password: config.password,
-        },
-    });
+            if (!existingAdmin) {
+                return false;
+            }
 
-    const createdUserId = result.user?.id;
-    if (!createdUserId) {
-        fail("BetterAuth signup did not return a user id. Admin bootstrap aborted.");
-    }
+            const existingAdminEmail = normalizeEmail(existingAdmin.email ?? "");
+            if (existingAdminEmail === config.email) {
+                logSuccess(
+                    "Admin account already exists for the configured email. No changes were made.",
+                );
+                return true;
+            }
 
-    // Trusted server-side role assignment. Do not expose admin role assignment via public signup.
-    const promotion = await users.updateOne(
-        { email: config.email },
-        { $set: { role: "admin", plan: "free" } },
-    );
+            logSuccess(
+                `An admin account already exists (${existingAdminEmail || "email unavailable"}). Skipping to prevent multiple initial admin accounts.`,
+            );
+            return true;
+        };
 
-    if (promotion.matchedCount === 0) {
-        fail("Admin account was created but could not be promoted because the user record was not found.");
-    }
+        // Fast path before taking the lock.
+        if (await reportExistingAdmin()) {
+            return;
+        }
 
-    const verifiedAdmin = await users.findOne(
-        { email: config.email },
-        { projection: { _id: 1, email: 1, role: 1, plan: 1 } },
-    );
+        const owner = randomUUID();
+        const now = new Date();
+        const staleCutoff = new Date(now.getTime() - LOCK_TTL_MS);
 
-    if (!verifiedAdmin || verifiedAdmin.role !== "admin" || verifiedAdmin.plan !== "free") {
-        fail("Admin bootstrap verification failed. Check the users collection manually.");
-    }
-
-    logSuccess(`Admin account is ready for ${config.email} (role=admin, plan=free).`);
-    logStep("No passwords or secrets were printed.");
-};
-
-main()
-    .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : "Unknown admin bootstrap error.";
-        console.error(`[admin-bootstrap] ERROR: ${message}`);
-        process.exitCode = 1;
-    })
-    .finally(async () => {
         try {
-            await closeDatabase();
-            logStep("Database connection closed.");
+            await lockStore.insertOne({
+                _id: ADMIN_BOOTSTRAP_LOCK_ID,
+                kind: ADMIN_BOOTSTRAP_LOCK_KIND,
+                lockedAt: now,
+                owner,
+            });
+            lockOwner = owner;
         } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : "Unknown close error.";
-            console.error(`[admin-bootstrap] ERROR: Failed to close database connection: ${message}`);
-            if (process.exitCode === 0 || process.exitCode === undefined) {
+            const code = (error as { code?: number }).code;
+            if (code !== 11000) {
+                throw error;
+            }
+
+            const staleTakeover = await lockStore.findOneAndUpdate(
+                {
+                    _id: ADMIN_BOOTSTRAP_LOCK_ID,
+                    kind: ADMIN_BOOTSTRAP_LOCK_KIND,
+                    lockedAt: { $lt: staleCutoff },
+                },
+                { $set: { lockedAt: new Date(), owner } },
+                { returnDocument: "after" },
+            );
+
+            if (!staleTakeover) {
+                fail(
+                    "Another admin bootstrap process is already running. Try again after it completes.",
+                );
+            }
+
+            lockOwner = owner;
+            logStep("Recovered a stale bootstrap lock.");
+        }
+
+        logStep("Bootstrap lock acquired.");
+
+        // Re-check inside the lock to close the race window.
+        if (await reportExistingAdmin()) {
+            return;
+        }
+
+        const existingUser = await users.findOne(
+            { email: config.email },
+            { projection: { _id: 1, email: 1, role: 1 } },
+        );
+
+        if (existingUser) {
+            fail(
+                `A user with ${config.email} already exists with role "${existingUser.role ?? "unknown"}". Refusing to overwrite an existing account.`,
+            );
+        }
+
+        logStep(
+            "Creating admin account through BetterAuth signup (server-side only)...",
+        );
+
+        const { auth } = await import("../src/lib/auth.js");
+
+        const result = await auth.api.signUpEmail({
+            body: {
+                name: config.name,
+                email: config.email,
+                password: config.password,
+            },
+        });
+
+        const createdUserId = result.user?.id;
+        if (!createdUserId) {
+            fail(
+                "BetterAuth signup did not return a user id. Admin bootstrap aborted.",
+            );
+        }
+
+        if (isReservedAdminBootstrapLockId(createdUserId)) {
+            fail("Bootstrap aborted: unexpected reserved lock document id.");
+        }
+
+        const createdUserObjectId = toObjectId(createdUserId);
+
+        // Trusted server-side role assignment. Do not expose admin role assignment via public signup.
+        try {
+            const promotion = await users.updateOne(
+                { _id: createdUserObjectId },
+                { $set: { role: "admin", plan: "free" } },
+            );
+
+            if (promotion.matchedCount === 0) {
+                fail(
+                    "Admin account was created but could not be promoted because the created user record was not found by id.",
+                );
+            }
+        } catch (error: unknown) {
+            const code = (error as { code?: number }).code;
+            if (code === 11000) {
+                // Defensive cleanup: remove only the just-created incomplete account.
+                await users.deleteOne({ _id: createdUserObjectId, role: { $ne: "admin" } });
+                await db.collection("account").deleteMany({ userId: createdUserId });
+                await db.collection("session").deleteMany({ userId: createdUserId });
+                fail(
+                    "Admin promotion hit a duplicate-key constraint. The incomplete bootstrap account was cleaned up.",
+                );
+            }
+            throw error;
+        }
+
+        const verifiedAdmin = await users.findOne(
+            { _id: createdUserObjectId },
+            { projection: { _id: 1, email: 1, role: 1, plan: 1 } },
+        );
+
+        if (
+            !verifiedAdmin ||
+            verifiedAdmin.role !== "admin" ||
+            verifiedAdmin.plan !== "free"
+        ) {
+            fail(
+                "Admin bootstrap verification failed. Check the users collection manually.",
+            );
+        }
+
+        logSuccess(
+            `Admin account is ready for ${config.email} (role=admin, plan=free).`,
+        );
+        logStep("No passwords or secrets were printed.");
+    } finally {
+        if (dbConnected) {
+            try {
+                await releaseLock();
+            } catch (error: unknown) {
+                const message =
+                    error instanceof Error ? error.message : "Unknown lock release error.";
+                console.error(
+                    `[admin-bootstrap] ERROR: Failed to release bootstrap lock: ${message}`,
+                );
+                process.exitCode = 1;
+            }
+
+            try {
+                await mongoClient.close();
+                logStep("Database connection closed.");
+            } catch (error: unknown) {
+                const message =
+                    error instanceof Error
+                        ? error.message
+                        : "Unknown database close error.";
+                console.error(
+                    `[admin-bootstrap] ERROR: Failed to close database connection: ${message}`,
+                );
                 process.exitCode = 1;
             }
         }
-    });
+    }
+};
+
+main().catch((error: unknown) => {
+    const message =
+        error instanceof Error ? error.message : "Unknown admin bootstrap error.";
+    console.error(`[admin-bootstrap] ERROR: ${message}`);
+    process.exitCode = 1;
+});

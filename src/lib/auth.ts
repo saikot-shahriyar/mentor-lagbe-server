@@ -1,5 +1,6 @@
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
+import { jwt } from "better-auth/plugins";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
 import { db, mongoClient } from "../config/db.js";
 import { env } from "../config/env.js";
@@ -46,6 +47,17 @@ export const auth = betterAuth({
         requireEmailVerification: false,
         autoSignIn: true,
     },
+
+    // BetterAuth JWT plugin (asymmetric signing, encrypted private key by default).
+    // Exposes /api/auth/jwks (public keys) and /api/auth/token (session -> JWT).
+    plugins: [
+        jwt({
+            jwt: {
+                issuer: env.BETTER_AUTH_URL,
+                audience: env.BETTER_AUTH_URL,
+            },
+        }),
+    ],
 
     databaseHooks: {
         user: {
