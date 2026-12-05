@@ -10,12 +10,15 @@ import type { Db } from "mongodb";
  * MentorLagbe seed script.
  *
  * This script is intentionally idempotent:
- * - Tutors are looked up by email and reused when they already exist.
- * - Tuition listings use a deterministic `_id` derived from a stable seed key,
- *   so repeated runs update the same documents instead of inserting duplicates.
+ * - Tutors/Students are looked up by email and reused when they already exist.
+ * - Tuition listings and sample applications use deterministic `_id` values derived
+ *   from stable seed keys, so repeated runs update the same documents instead of
+ *   inserting duplicates.
  *
  * It never deletes existing data and never inserts BetterAuth user documents
- * directly. New Tutor accounts are created through `auth.api.signUpEmail()`.
+ * directly. New Tutor/Student accounts are created through `auth.api.signUpEmail()`.
+ * Applications are inserted only as deterministic seed records and do not overwrite
+ * unrelated real applications.
  */
 
 const SEED_EMAIL_DOMAIN = "seed.mentorlagbe.dev";
@@ -25,12 +28,21 @@ const MINIMUM_TUITION_COUNT = 12;
 
 type SeedPlan = "free" | "pro";
 type TuitionMode = "Online" | "Offline";
+type ApplicationStatus = "pending" | "accepted" | "rejected";
 
 interface SeedTutor {
     name: string;
     email: string;
     phone: string;
     bio: string;
+    image: string;
+    plan: SeedPlan;
+}
+
+interface SeedStudent {
+    name: string;
+    email: string;
+    phone: string;
     image: string;
     plan: SeedPlan;
 }
@@ -159,6 +171,65 @@ const SEED_TUTORS: readonly SeedTutor[] = [
         phone: "+8801612345681",
         bio: "Certified IELTS instructor with a band 8.5. I coach learners in Academic and General Training with focused speaking and writing practice.",
         image: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&h=200&q=80",
+        plan: "free",
+    },
+];
+
+const SEED_STUDENTS: readonly SeedStudent[] = [
+    {
+        name: "Arif Rahman",
+        email: `arif.rahman@${SEED_EMAIL_DOMAIN}`,
+        phone: "+8801711001101",
+        image: "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=200&h=200&q=80",
+        plan: "free",
+    },
+    {
+        name: "Farhana Akter",
+        email: `farhana.akter@${SEED_EMAIL_DOMAIN}`,
+        phone: "+8801811002202",
+        image: "https://images.unsplash.com/photo-1487412720507-e7ab37603c6f?auto=format&fit=crop&w=200&h=200&q=80",
+        plan: "free",
+    },
+    {
+        name: "Mehedi Hasan",
+        email: `mehedi.hasan@${SEED_EMAIL_DOMAIN}`,
+        phone: "+8801911003303",
+        image: "https://images.unsplash.com/photo-1527980965255-d3b416303d12?auto=format&fit=crop&w=200&h=200&q=80",
+        plan: "free",
+    },
+    {
+        name: "Tasnia Karim",
+        email: `tasnia.karim@${SEED_EMAIL_DOMAIN}`,
+        phone: "+8801611004404",
+        image: "https://images.unsplash.com/photo-1524504388940-b1c1722653e1?auto=format&fit=crop&w=200&h=200&q=80",
+        plan: "free",
+    },
+    {
+        name: "Imran Hossain",
+        email: `imran.hossain@${SEED_EMAIL_DOMAIN}`,
+        phone: "+8801511005505",
+        image: "https://images.unsplash.com/photo-1504257432389-52343af06ae3?auto=format&fit=crop&w=200&h=200&q=80",
+        plan: "free",
+    },
+    {
+        name: "Nusrat Sultana",
+        email: `nusrat.sultana@${SEED_EMAIL_DOMAIN}`,
+        phone: "+8801311006606",
+        image: "https://images.unsplash.com/photo-1489424731084-a5d8b219a5bb?auto=format&fit=crop&w=200&h=200&q=80",
+        plan: "free",
+    },
+    {
+        name: "Sakib Al Mahmud",
+        email: `sakib.mahmud@${SEED_EMAIL_DOMAIN}`,
+        phone: "+8801711007707",
+        image: "https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=200&h=200&q=80",
+        plan: "free",
+    },
+    {
+        name: "Jannatul Ferdous",
+        email: `jannatul.ferdous@${SEED_EMAIL_DOMAIN}`,
+        phone: "+8801811008808",
+        image: "https://images.unsplash.com/photo-1531746020798-e6953c6e8e04?auto=format&fit=crop&w=200&h=200&q=80",
         plan: "free",
     },
 ];
@@ -358,6 +429,39 @@ const SEED_TUITIONS: readonly SeedTuition[] = [
     },
 ];
 
+interface SeedApplication {
+    key: string;
+    tuitionKey: string;
+    studentEmail: string;
+    preferredSchedule: string;
+    studentNote: string;
+    status: ApplicationStatus;
+    appliedAt: string;
+}
+
+// Realistic, connected sample applications (deterministic keys for idempotent seeding).
+// Each record references an existing seeded tuition key and an existing seeded student.
+const SEED_APPLICATIONS: readonly SeedApplication[] = [
+    { key: "app-01", tuitionKey: "mathematics-class-10-dhanmondi", studentEmail: `arif.rahman@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Mon-Wed, 5:00 PM - 6:30 PM", studentNote: "I need help with algebra word problems before my school test.", status: "pending", appliedAt: "2026-12-01T09:00:00.000Z" },
+    { key: "app-02", tuitionKey: "mathematics-class-10-dhanmondi", studentEmail: `farhana.akter@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sun-Tue-Thu, 4:30 PM - 6:00 PM", studentNote: "Geometry proofs are difficult for me. I want regular practice.", status: "accepted", appliedAt: "2026-12-01T10:15:00.000Z" },
+    { key: "app-03", tuitionKey: "physics-ssc-mirpur", studentEmail: `mehedi.hasan@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Mon-Wed-Thu, 6:00 PM - 7:30 PM", studentNote: "I am preparing for SSC and need extra support in numerical problems.", status: "pending", appliedAt: "2026-12-01T11:30:00.000Z" },
+    { key: "app-04", tuitionKey: "chemistry-hsc-mohammadpur", studentEmail: `tasnia.karim@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sun-Tue-Thu, 7:00 PM - 8:30 PM", studentNote: "Organic chemistry reactions confuse me. I want concept-based lessons.", status: "accepted", appliedAt: "2026-12-02T08:20:00.000Z" },
+    { key: "app-05", tuitionKey: "ielts-university-online", studentEmail: `imran.hossain@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Mon-Wed-Fri, 8:00 PM - 9:30 PM", studentNote: "I need a Band 7+ for my master's application. Writing is my weak area.", status: "pending", appliedAt: "2026-12-02T09:45:00.000Z" },
+    { key: "app-06", tuitionKey: "mathematics-university-sylhet", studentEmail: `sakib.mahmud@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Mon-Wed, 3:00 PM - 4:30 PM", studentNote: "I need help with calculus and linear algebra for my university course.", status: "rejected", appliedAt: "2026-12-02T12:00:00.000Z" },
+    { key: "app-07", tuitionKey: "biology-class-9-online", studentEmail: `jannatul.ferdous@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sun-Tue-Thu, 6:00 PM - 7:00 PM", studentNote: "I want chapter-wise explanations and help with diagrams.", status: "accepted", appliedAt: "2026-12-03T07:30:00.000Z" },
+    { key: "app-08", tuitionKey: "biology-hsc-chattogram", studentEmail: `nusrat.sultana@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Sun-Tue-Wed, 5:00 PM - 6:30 PM", studentNote: "I am targeting medical admission and need strong HSC biology revision.", status: "pending", appliedAt: "2026-12-03T08:45:00.000Z" },
+    { key: "app-09", tuitionKey: "english-class-8-uttara", studentEmail: `arif.rahman@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sun-Tue-Thu, 5:30 PM - 6:30 PM", studentNote: "I want to improve my grammar and paragraph writing for school exams.", status: "accepted", appliedAt: "2026-12-03T10:10:00.000Z" },
+    { key: "app-10", tuitionKey: "english-ssc-online", studentEmail: `farhana.akter@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Mon-Wed-Fri, 7:00 PM - 8:00 PM", studentNote: "Please focus on board questions and writing feedback.", status: "pending", appliedAt: "2026-12-04T09:00:00.000Z" },
+    { key: "app-11", tuitionKey: "programming-hsc-online", studentEmail: `mehedi.hasan@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Sun-Mon-Wed, 8:00 PM - 9:00 PM", studentNote: "I am new to Python and want to learn from basics with practice tasks.", status: "accepted", appliedAt: "2026-12-04T11:20:00.000Z" },
+    { key: "app-12", tuitionKey: "programming-university-online", studentEmail: `imran.hossain@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sun-Tue-Thu, 9:00 PM - 10:30 PM", studentNote: "I need DSA practice for coding interviews and university exams.", status: "pending", appliedAt: "2026-12-04T13:00:00.000Z" },
+    { key: "app-13", tuitionKey: "ielts-o-level-banani", studentEmail: `tasnia.karim@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Mon-Wed, 4:00 PM - 5:30 PM", studentNote: "I want to improve my speaking confidence and writing structure.", status: "pending", appliedAt: "2026-12-05T08:00:00.000Z" },
+    { key: "app-14", tuitionKey: "physics-ssc-mirpur", studentEmail: `sakib.mahmud@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Mon-Wed-Thu, 7:30 PM - 9:00 PM", studentNote: "I struggle with electricity and motion chapters.", status: "rejected", appliedAt: "2026-12-05T09:35:00.000Z" },
+    { key: "app-15", tuitionKey: "biology-hsc-chattogram", studentEmail: `jannatul.ferdous@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Sun-Tue-Wed, 4:00 PM - 5:30 PM", studentNote: "I need help with botany chapters and MCQ practice.", status: "accepted", appliedAt: "2026-12-05T11:50:00.000Z" },
+    { key: "app-16", tuitionKey: "english-ssc-online", studentEmail: `nusrat.sultana@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sun-Tue-Thu, 6:30 PM - 7:30 PM", studentNote: "I need guided writing practice and grammar correction.", status: "rejected", appliedAt: "2026-12-06T07:40:00.000Z" },
+    { key: "app-17", tuitionKey: "programming-hsc-online", studentEmail: `sakib.mahmud@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sat-Mon-Wed-Fri, 7:00 PM - 8:00 PM", studentNote: "I want to build small Python projects after learning basics.", status: "pending", appliedAt: "2026-12-06T10:05:00.000Z" },
+    { key: "app-18", tuitionKey: "chemistry-hsc-mohammadpur", studentEmail: `farhana.akter@${SEED_EMAIL_DOMAIN}`, preferredSchedule: "Sun-Tue-Thu, 6:00 PM - 7:30 PM", studentNote: "I need help with chemical calculations and organic reactions.", status: "pending", appliedAt: "2026-12-06T12:25:00.000Z" },
+];
+
 function logStep(message: string): void {
     console.log(`[seed] ${message}`);
 }
@@ -436,8 +540,11 @@ function createDeterministicObjectId(seedKey: string): ObjectId {
 
 function assertSeedDataIsValid(): void {
     const tutorEmails = new Set<string>();
+    const studentEmails = new Set<string>();
     const tuitionKeys = new Set<string>();
     const tuitionsPerTutor = new Map<string, number>();
+    const applicationKeys = new Set<string>();
+    const applicationPairs = new Set<string>();
 
     for (const tutor of SEED_TUTORS) {
         if (!tutor.email.endsWith(`@${SEED_EMAIL_DOMAIN}`)) {
@@ -450,6 +557,23 @@ function assertSeedDataIsValid(): void {
             throw new Error(`Invalid plan for ${tutor.email}: ${tutor.plan}`);
         }
         tutorEmails.add(tutor.email);
+    }
+
+    if (SEED_STUDENTS.length < 6) {
+        throw new Error("The seed must define at least 6 student users.");
+    }
+
+    for (const student of SEED_STUDENTS) {
+        if (!student.email.endsWith(`@${SEED_EMAIL_DOMAIN}`)) {
+            throw new Error(`Seed student ${student.email} must use the @${SEED_EMAIL_DOMAIN} domain.`);
+        }
+        if (tutorEmails.has(student.email) || studentEmails.has(student.email)) {
+            throw new Error(`Duplicate seed user email: ${student.email}`);
+        }
+        if (student.plan !== "free") {
+            throw new Error(`Seed student ${student.email} must use the free plan.`);
+        }
+        studentEmails.add(student.email);
     }
 
     if (SEED_TUITIONS.length < MINIMUM_TUITION_COUNT) {
@@ -516,6 +640,46 @@ function assertSeedDataIsValid(): void {
     for (const location of REQUIRED_LOCATIONS) {
         if (!SEED_TUITIONS.some((tuition) => tuition.location === location)) {
             throw new Error(`Missing required location in seed data: ${location}`);
+        }
+    }
+
+    if (SEED_APPLICATIONS.length < 15) {
+        throw new Error("The seed must define at least 15 sample applications.");
+    }
+
+    for (const app of SEED_APPLICATIONS) {
+        if (applicationKeys.has(app.key)) {
+            throw new Error(`Duplicate application seed key: ${app.key}`);
+        }
+        applicationKeys.add(app.key);
+
+        if (!tuitionKeys.has(app.tuitionKey)) {
+            throw new Error(`Application ${app.key} references unknown tuition key ${app.tuitionKey}.`);
+        }
+        if (!studentEmails.has(app.studentEmail)) {
+            throw new Error(`Application ${app.key} references unknown student ${app.studentEmail}.`);
+        }
+        if (!["pending", "accepted", "rejected"].includes(app.status)) {
+            throw new Error(`Application ${app.key} has invalid status ${app.status}.`);
+        }
+        if (!Number.isFinite(new Date(app.appliedAt).getTime())) {
+            throw new Error(`Application ${app.key} has invalid appliedAt date.`);
+        }
+        if (app.preferredSchedule.trim().length < 3) {
+            throw new Error(`Application ${app.key} has invalid preferredSchedule.`);
+        }
+
+        const pair = `${app.tuitionKey}::${app.studentEmail}`;
+        if (applicationPairs.has(pair)) {
+            throw new Error(`Duplicate seeded application for same student and tuition: ${pair}`);
+        }
+        applicationPairs.add(pair);
+    }
+
+    // Ensure every tuition gets at least one sample application.
+    for (const tuition of SEED_TUITIONS) {
+        if (!SEED_APPLICATIONS.some((app) => app.tuitionKey === tuition.key)) {
+            throw new Error(`Tuition ${tuition.key} has no sample application.`);
         }
     }
 }
@@ -666,6 +830,236 @@ async function ensureTutorAccounts(
     return results;
 }
 
+interface StudentSeedResult {
+    name: string;
+    email: string;
+    phone: string;
+    plan: SeedPlan;
+    created: boolean;
+}
+
+interface ApplicationSeedSummary {
+    created: number;
+    updated: number;
+    unchanged: number;
+}
+
+interface SeedApplicationDocument {
+    _id: ObjectId;
+    tuitionId: string;
+    tuitionTitle: string;
+    subject: string;
+    monthlyFee: number;
+    tutorEmail: string;
+    studentName: string;
+    studentEmail: string;
+    studentPhone: string;
+    preferredSchedule: string;
+    studentNote: string;
+    status: ApplicationStatus;
+    appliedAt: Date;
+}
+
+async function ensureStudentAccounts(
+    db: Db,
+    auth: AuthInstance,
+    seedPassword: string,
+): Promise<StudentSeedResult[]> {
+    const users = db.collection<SeedUserDocument>("users");
+    const accounts = db.collection<SeedAccountDocument>("account");
+    const results: StudentSeedResult[] = [];
+
+    logStep("Checking existing Student accounts...");
+
+    const existingEmails = new Set<string>();
+    for (const student of SEED_STUDENTS) {
+        const existing = await users.findOne({ email: student.email });
+        if (!existing) continue;
+        if (existing.role !== "student") {
+            throw new Error(
+                `Seed email ${student.email} already belongs to a ${existing.role ?? "unknown"} account. Refusing to change its role.`,
+            );
+        }
+        existingEmails.add(student.email);
+        logDetail(`reusing existing Student: ${student.email}`);
+    }
+
+    const createdEmails = new Set<string>();
+    const missingStudents = SEED_STUDENTS.filter((s) => !existingEmails.has(s.email));
+
+    if (missingStudents.length > 0) {
+        logStep(`Creating ${missingStudents.length} missing Student account(s)...`);
+    } else {
+        logStep("No missing Student accounts; all seed Students already exist.");
+    }
+
+    for (const student of missingStudents) {
+        let signUpResult: Awaited<ReturnType<AuthInstance["api"]["signUpEmail"]>>;
+        try {
+            signUpResult = await auth.api.signUpEmail({
+                body: {
+                    name: student.name,
+                    email: student.email,
+                    password: seedPassword,
+                    role: "student",
+                    phone: student.phone,
+                    image: student.image,
+                },
+            });
+        } catch (error) {
+            throw new Error(
+                `BetterAuth signup failed for ${student.email}: ${describeError(error)}`,
+            );
+        }
+
+        const userId = signUpResult.user?.id;
+        if (!userId) {
+            throw new Error(`BetterAuth did not return a user id for ${student.email}.`);
+        }
+
+        const createdUser = await users.findOne({ email: student.email });
+        if (!createdUser) {
+            throw new Error(`BetterAuth reported success but the user document for ${student.email} was not found.`);
+        }
+        if (createdUser.role !== "student") {
+            throw new Error(`BetterAuth created ${student.email} with role "${createdUser.role ?? "unknown"}" instead of "student".`);
+        }
+
+        const credentialAccount = await accounts.findOne({
+            providerId: "credential",
+            $or: [{ userId: new ObjectId(userId) }, { userId }],
+        });
+        if (!credentialAccount) {
+            throw new Error(`The credential account for ${student.email} was not created by BetterAuth.`);
+        }
+
+        logDetail(`created Student: ${student.email}`);
+        createdEmails.add(student.email);
+    }
+
+    logStep("Applying Student subscription plans...");
+    for (const student of SEED_STUDENTS) {
+        const existing = await users.findOne({ email: student.email, role: "student" });
+        if (!existing) {
+            throw new Error(`Seed Student ${student.email} is missing after account setup.`);
+        }
+
+        const planUpdated = existing.plan !== student.plan;
+        if (planUpdated) {
+            const updateResult = await users.updateOne(
+                { email: student.email, role: "student" },
+                { $set: { plan: student.plan } },
+            );
+            if (updateResult.matchedCount !== 1) {
+                throw new Error(`Failed to update the plan for ${student.email}.`);
+            }
+        }
+        logDetail(`plan for ${student.email}: ${student.plan}${planUpdated ? " (updated)" : " (unchanged)"}`);
+        results.push({
+            name: existing.name ?? student.name,
+            email: student.email,
+            phone: student.phone,
+            plan: student.plan,
+            created: createdEmails.has(student.email),
+        });
+    }
+
+    return results;
+}
+
+async function seedApplications(
+    db: Db,
+    students: readonly StudentSeedResult[],
+): Promise<ApplicationSeedSummary> {
+    const collection = db.collection<SeedApplicationDocument>("applications");
+    const tuitions = db.collection<SeedTuitionDocument>("tuitions");
+    const studentByEmail = new Map(students.map((s) => [s.email, s]));
+
+    logStep("Preparing sample applications...");
+
+    const summary: ApplicationSeedSummary = { created: 0, updated: 0, unchanged: 0 };
+
+    for (const seedApp of SEED_APPLICATIONS) {
+        const tuitionId = createDeterministicObjectId(`mentorlagbe:tuition:${seedApp.tuitionKey}`);
+        const tuition = await tuitions.findOne({ _id: tuitionId });
+        if (!tuition) {
+            throw new Error(`Cannot seed application ${seedApp.key}: tuition ${seedApp.tuitionKey} was not found.`);
+        }
+
+        const student = studentByEmail.get(seedApp.studentEmail);
+        if (!student) {
+            throw new Error(`Cannot seed application ${seedApp.key}: student ${seedApp.studentEmail} was not seeded.`);
+        }
+
+        // Safety: never overwrite an unrelated real application that happens to share the same
+        // student+tuition pair but was not created by this deterministic seed record.
+        const existingPair = await collection.findOne({
+            tuitionId: tuitionId.toHexString(),
+            studentEmail: student.email,
+        });
+
+        const seedId = createDeterministicObjectId(`mentorlagbe:application:${seedApp.key}`);
+        if (existingPair && String(existingPair._id) !== seedId.toHexString()) {
+            logDetail(`skipped (non-seed application already exists): ${student.email} -> ${tuition.title}`);
+            summary.unchanged += 1;
+            continue;
+        }
+
+        const document: SeedApplicationDocument = {
+            _id: seedId,
+            tuitionId: tuitionId.toHexString(),
+            tuitionTitle: tuition.title,
+            subject: tuition.subject,
+            monthlyFee: tuition.monthlyFee,
+            tutorEmail: tuition.tutorEmail,
+            studentName: student.name,
+            studentEmail: student.email,
+            studentPhone: student.phone,
+            preferredSchedule: seedApp.preferredSchedule,
+            studentNote: seedApp.studentNote,
+            status: seedApp.status,
+            appliedAt: new Date(seedApp.appliedAt),
+        };
+
+        const { _id, ...fields } = document;
+        const result = await collection.updateOne(
+            { _id },
+            { $set: fields },
+            { upsert: true },
+        );
+
+        if (result.upsertedCount > 0) {
+            summary.created += 1;
+            logDetail(`created: ${student.email} -> ${tuition.title} (${document.status})`);
+        } else if (result.modifiedCount > 0) {
+            summary.updated += 1;
+            logDetail(`updated: ${student.email} -> ${tuition.title} (${document.status})`);
+        } else {
+            summary.unchanged += 1;
+            logDetail(`unchanged: ${student.email} -> ${tuition.title} (${document.status})`);
+        }
+    }
+
+    // Verification: ensure deterministic seed applications exist.
+    const expectedIds = SEED_APPLICATIONS.map((a) => createDeterministicObjectId(`mentorlagbe:application:${a.key}`));
+    const verifiedCount = await collection.countDocuments({ _id: { $in: expectedIds } });
+    if (verifiedCount !== expectedIds.length) {
+        throw new Error(
+            `Verification failed: expected ${expectedIds.length} seeded applications, found ${verifiedCount}.`,
+        );
+    }
+
+    // Verification: no duplicate pair among seeded applications.
+    const pairCount = await collection.countDocuments({
+        _id: { $in: expectedIds },
+    });
+    if (pairCount !== expectedIds.length) {
+        throw new Error("Verification failed: seeded application count mismatch.");
+    }
+
+    return summary;
+}
+
 async function seedTuitionListings(
     db: Db,
     tutors: readonly TutorSeedResult[],
@@ -755,17 +1149,27 @@ async function run(): Promise<void> {
         const db = await connectDB();
 
         const tutors = await ensureTutorAccounts(db, auth, seedPassword);
+        const students = await ensureStudentAccounts(db, auth, seedPassword);
         const tuitionSummary = await seedTuitionListings(db, tutors);
+        const applicationSummary = await seedApplications(db, students);
 
         const tutorsCreated = tutors.filter((tutor) => tutor.created).length;
         const tutorsReused = tutors.length - tutorsCreated;
+        const studentsCreated = students.filter((student) => student.created).length;
+        const studentsReused = students.length - studentsCreated;
 
         logStep("Seed process completed successfully.");
         logStep(
             `Total Tutors: ${tutors.length} (created: ${tutorsCreated}, reused: ${tutorsReused})`,
         );
         logStep(
+            `Total Students: ${students.length} (created: ${studentsCreated}, reused: ${studentsReused})`,
+        );
+        logStep(
             `Total tuition listings: ${SEED_TUITIONS.length} (created: ${tuitionSummary.created}, updated: ${tuitionSummary.updated}, unchanged: ${tuitionSummary.unchanged})`,
+        );
+        logStep(
+            `Total sample applications: ${SEED_APPLICATIONS.length} (created: ${applicationSummary.created}, updated: ${applicationSummary.updated}, unchanged: ${applicationSummary.unchanged})`,
         );
     } finally {
         await mongoClient.close();

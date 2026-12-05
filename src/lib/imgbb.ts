@@ -1,15 +1,14 @@
 import { env } from "../config/env.js";
+import {
+    ALLOWED_IMAGE_MIME_TYPES,
+    ImageUploadError,
+    MAX_IMAGE_BYTES,
+    validateImageUpload,
+} from "./image-validation.js";
 
 const IMGBB_UPLOAD_URL = "https://api.imgbb.com/1/upload";
-const DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-export const ALLOWED_IMAGE_MIME_TYPES = new Set([
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "image/gif",
-]);
-
+export { ALLOWED_IMAGE_MIME_TYPES, ImageUploadError, MAX_IMAGE_BYTES };
 export const ALLOWED_IMAGE_EXTENSIONS = new Set([
     ".jpg",
     ".jpeg",
@@ -17,16 +16,6 @@ export const ALLOWED_IMAGE_EXTENSIONS = new Set([
     ".webp",
     ".gif",
 ]);
-
-export class ImageUploadError extends Error {
-    status: number;
-
-    constructor(message: string, status = 400) {
-        super(message);
-        this.name = "ImageUploadError";
-        this.status = status;
-    }
-}
 
 interface ImgBBUploadResponse {
     success?: boolean;
@@ -40,41 +29,30 @@ interface ImgBBUploadResponse {
 }
 
 export function getMaxImageBytes(): number {
-    return DEFAULT_MAX_IMAGE_BYTES;
+    return MAX_IMAGE_BYTES;
 }
 
 export function isAllowedImageMimeType(mimeType: string): boolean {
-    return ALLOWED_IMAGE_MIME_TYPES.has(mimeType.toLowerCase());
+    const normalized = mimeType.trim().toLowerCase();
+    return ALLOWED_IMAGE_MIME_TYPES.has(normalized === "image/jpg" ? "image/jpeg" : normalized);
 }
 
 export async function uploadImageToImgBB(
     file: { buffer: Buffer; mimetype: string; originalname: string; size: number },
 ): Promise<string> {
+    // Validate actual file content before any external upload/API key use.
+    const validated = await validateImageUpload(file);
+
     const apiKey = env.IMGBB_API_KEY?.trim();
     if (!apiKey) {
         throw new ImageUploadError("Image upload is not configured.", 500);
     }
 
-    if (!file) {
-        throw new ImageUploadError("Image file is required.", 400);
-    }
-
-    if (!isAllowedImageMimeType(file.mimetype)) {
-        throw new ImageUploadError(
-            "Invalid image type. Allowed types: JPG, PNG, WEBP, GIF.",
-            400,
-        );
-    }
-
-    if (file.size <= 0 || file.size > DEFAULT_MAX_IMAGE_BYTES) {
-        throw new ImageUploadError("Image size must be between 1 byte and 5MB.", 400);
-    }
-
-    const base64Image = file.buffer.toString("base64");
+    const base64Image = validated.buffer.toString("base64");
     const body = new URLSearchParams();
     body.set("key", apiKey);
     body.set("image", base64Image);
-    body.set("name", file.originalname.replace(/\.[^.]+$/, "").slice(0, 100) || "tuition-banner");
+    body.set("name", `upload.${validated.detectedExtension}`);
 
     let response: Response;
     try {

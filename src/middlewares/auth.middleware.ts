@@ -1,10 +1,13 @@
 import type { NextFunction, Request, Response } from "express";
+import { ObjectId } from "mongodb";
 
+import { getDB } from "../config/db.js";
 import { verifyAuthJwt } from "../lib/jwt-verifier.js";
 
 export type AuthRole = "student" | "tutor" | "admin";
 
 const AUTHORIZATION_SCHEME = "Bearer ";
+const ALLOWED_ROLES = new Set<AuthRole>(["student", "tutor", "admin"]);
 
 function getBearerToken(authorizationHeader: string | undefined): string | null {
     if (typeof authorizationHeader !== "string") {
@@ -42,9 +45,17 @@ function forbidden(res: Response): void {
     });
 }
 
+function normalizeTokenVersion(value: unknown): number {
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function toObjectId(value: string): ObjectId | null {
+    return ObjectId.isValid(value) ? new ObjectId(value) : null;
+}
+
 /**
  * Verifies a BetterAuth-issued JWT from `Authorization: Bearer <token>`.
- * Attaches the verified payload to `req.user` on success.
+ * Also enforces DB-backed tokenVersion revocation and uses DB role as authority.
  */
 export async function verifyToken(
     req: Request,
@@ -60,7 +71,47 @@ export async function verifyToken(
 
     try {
         const verifiedPayload = await verifyAuthJwt(token);
-        req.user = verifiedPayload;
+        const userId = typeof verifiedPayload.sub === "string" ? verifiedPayload.sub : "";
+        const objectId = toObjectId(userId);
+        if (!objectId) {
+            unauthorized(res);
+            return;
+        }
+
+        const db = getDB();
+        const dbUser = await db.collection<{
+            _id: ObjectId;
+            role?: string;
+            plan?: string;
+            tokenVersion?: number;
+        }>("users").findOne(
+            { _id: objectId },
+            { projection: { _id: 1, role: 1, plan: 1, tokenVersion: 1 } },
+        );
+
+        if (!dbUser) {
+            unauthorized(res);
+            return;
+        }
+
+        const tokenVersionFromJwt = normalizeTokenVersion(verifiedPayload.tokenVersion);
+        const tokenVersionFromDb = normalizeTokenVersion(dbUser.tokenVersion);
+        if (tokenVersionFromJwt !== tokenVersionFromDb) {
+            unauthorized(res);
+            return;
+        }
+
+        const role = typeof dbUser.role === "string" && ALLOWED_ROLES.has(dbUser.role as AuthRole)
+            ? (dbUser.role as AuthRole)
+            : undefined;
+        const plan = dbUser.plan === "pro" ? "pro" : dbUser.plan === "free" ? "free" : undefined;
+
+        req.user = {
+            ...verifiedPayload,
+            role,
+            plan,
+            tokenVersion: tokenVersionFromDb,
+        };
         next();
     } catch {
         // Do not expose token or verification internals.

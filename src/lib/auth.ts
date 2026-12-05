@@ -36,6 +36,12 @@ export const auth = betterAuth({
                 defaultValue: "free",
                 input: false, // client can NEVER set this
             },
+            tokenVersion: {
+                type: "number",
+                required: false,
+                defaultValue: 0,
+                input: false, // server-only revocation counter
+            },
             phone: { type: "string", required: false, input: true },
             bio: { type: "string", required: false, input: true },
         },
@@ -55,6 +61,16 @@ export const auth = betterAuth({
             jwt: {
                 issuer: env.BETTER_AUTH_URL,
                 audience: env.BETTER_AUTH_URL,
+                definePayload: ({ user }) => {
+                    const u = user as { role?: unknown; plan?: unknown; tokenVersion?: unknown };
+                    const role = typeof u.role === "string" ? u.role : "student";
+                    const plan = u.plan === "pro" ? "pro" : "free";
+                    const tokenVersion =
+                        typeof u.tokenVersion === "number" && Number.isInteger(u.tokenVersion) && u.tokenVersion >= 0
+                            ? u.tokenVersion
+                            : 0;
+                    return { role, plan, tokenVersion };
+                },
             },
         }),
     ],
@@ -78,7 +94,7 @@ export const auth = betterAuth({
             },
             update: {
                 before: async (data) => {
-                    // Privilege escalation guard: role/plan changes are server-only.
+                    // Privilege escalation guard: role/plan/tokenVersion changes are server-only.
                     // Trusted admin/payment flows must use direct DB updates, not BetterAuth update endpoints.
                     if ("role" in data) {
                         throw new APIError("BAD_REQUEST", {
@@ -90,6 +106,12 @@ export const auth = betterAuth({
                         throw new APIError("BAD_REQUEST", {
                             message:
                                 "Subscription plan cannot be changed through this endpoint.",
+                        });
+                    }
+
+                    if ("tokenVersion" in data) {
+                        throw new APIError("BAD_REQUEST", {
+                            message: "Token version cannot be changed through this endpoint.",
                         });
                     }
 

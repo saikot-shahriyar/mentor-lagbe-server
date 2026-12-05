@@ -5,12 +5,18 @@ import { env } from "../config/env.js";
 const jwksUrl = new URL("/api/auth/jwks", env.BETTER_AUTH_URL);
 const jwks = createRemoteJWKSet(jwksUrl);
 
+// BetterAuth JWT plugin default (and this project's configured) signing algorithm.
+const EXPECTED_JWT_ALGORITHMS = ["EdDSA"] as const;
+const ALLOWED_ROLES = new Set(["student", "tutor", "admin"]);
+const ALLOWED_PLANS = new Set(["free", "pro"]);
+
 export interface VerifiedAuthTokenPayload extends JWTPayload {
     sub: string;
     email?: string;
     name?: string;
     role?: "student" | "tutor" | "admin";
     plan?: "free" | "pro";
+    tokenVersion?: number;
 }
 
 /**
@@ -18,8 +24,10 @@ export interface VerifiedAuthTokenPayload extends JWTPayload {
  *
  * Security notes:
  * - Verifies signature via JWKS (asymmetric).
+ * - Explicitly enforces expected signing algorithm(s) (rejects HS256/legacy tokens).
  * - Validates issuer and audience against trusted backend config.
  * - Validates exp/nbf/etc through jose jwtVerify.
+ * - Rejects missing/invalid required claims.
  * - Never logs token contents.
  */
 export async function verifyAuthJwt(token: string): Promise<VerifiedAuthTokenPayload> {
@@ -29,11 +37,34 @@ export async function verifyAuthJwt(token: string): Promise<VerifiedAuthTokenPay
 
     try {
         const { payload } = await jwtVerify(token, jwks, {
+            algorithms: [...EXPECTED_JWT_ALGORITHMS],
             issuer: env.BETTER_AUTH_URL,
             audience: env.BETTER_AUTH_URL,
         });
 
         if (typeof payload.sub !== "string" || payload.sub.length === 0) {
+            throw new Error("Authentication token payload is invalid.");
+        }
+
+        // jose verifies exp when present; require it explicitly for this auth flow.
+        if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) {
+            throw new Error("Authentication token payload is invalid.");
+        }
+
+        // Required custom claims. tokenVersion must be present and valid.
+        // (DB-side backward compat still defaults missing DB tokenVersion to 0 for legacy users.)
+        const tv = (payload as { tokenVersion?: unknown }).tokenVersion;
+        if (typeof tv !== "number" || !Number.isInteger(tv) || tv < 0) {
+            throw new Error("Authentication token payload is invalid.");
+        }
+
+        const role = (payload as { role?: unknown }).role;
+        if (typeof role !== "string" || !ALLOWED_ROLES.has(role)) {
+            throw new Error("Authentication token payload is invalid.");
+        }
+
+        const plan = (payload as { plan?: unknown }).plan;
+        if (typeof plan !== "string" || !ALLOWED_PLANS.has(plan)) {
             throw new Error("Authentication token payload is invalid.");
         }
 

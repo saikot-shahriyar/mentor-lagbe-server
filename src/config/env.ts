@@ -10,8 +10,9 @@ const envSchema = z.object({
     DB_NAME: z.string().min(1),
     BETTER_AUTH_SECRET: z.string().min(1),
     BETTER_AUTH_URL: z.string().url(),
-    JWT_SECRET: z.string().min(1),
-    JWT_EXPIRES_IN: z.string().min(1),
+    // Legacy/unused: kept only for backward env compatibility. BetterAuth issues/verifies JWTs.
+    JWT_SECRET: z.string().optional().default(""),
+    JWT_EXPIRES_IN: z.string().optional().default(""),
     STRIPE_SECRET_KEY: z.string().min(0), // placeholder allowed in dev
     STRIPE_WEBHOOK_SECRET: z.string().min(0), // placeholder allowed in dev
     IMGBB_API_KEY: z.string().min(0), // placeholder allowed in dev

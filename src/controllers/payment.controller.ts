@@ -741,10 +741,11 @@ export async function handleStripeWebhook(
         return;
     }
 
+    // Stripe Test Mode only: never process live-mode events.
     if (event.livemode !== false) {
         res.status(400).json({
             success: false,
-            message: "Invalid Stripe webhook event.",
+            message: "Stripe live mode events are not supported.",
         });
         return;
     }

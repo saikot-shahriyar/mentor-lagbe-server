@@ -249,14 +249,28 @@ export async function updateAdminUserRole(
             }
         }
 
+        // Atomically update role and revoke existing JWTs by incrementing tokenVersion.
+        // Include currentRole in filter to avoid racing updates.
         const updated = await users.findOneAndUpdate(
-            { _id: targetObjectId },
-            { $set: { role: newRole } },
+            { _id: targetObjectId, role: currentRole },
+            { $set: { role: newRole }, $inc: { tokenVersion: 1 } },
             { returnDocument: "after", projection: SAFE_USER_PROJECTION },
         );
 
         if (!updated) {
-            res.status(404).json({ success: false, message: "User not found." });
+            // Role may have changed concurrently; re-read for a clear response.
+            const latest = await users.findOne(
+                { _id: targetObjectId },
+                { projection: SAFE_USER_PROJECTION },
+            );
+            if (!latest) {
+                res.status(404).json({ success: false, message: "User not found." });
+                return;
+            }
+            res.status(409).json({
+                success: false,
+                message: "User role changed concurrently. Please retry.",
+            });
             return;
         }
 
