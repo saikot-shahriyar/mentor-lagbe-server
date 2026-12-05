@@ -6,6 +6,8 @@ import { auth } from "./lib/auth.js";
 import adminRoutes from "./routes/admin.routes.js";
 import applicationRoutes from "./routes/application.routes.js";
 import jwtRoutes from "./routes/jwt.routes.js";
+import paymentRoutes from "./routes/payment.routes.js";
+import { handleStripeWebhook } from "./controllers/payment.controller.js";
 import statsRoutes from "./routes/stats.routes.js";
 import tuitionRoutes from "./routes/tuition.routes.js";
 import tutorRoutes from "./routes/tutor.routes.js";
@@ -22,6 +24,9 @@ app.use(
 
 // BetterAuth MUST come before express.json()
 app.all("/api/auth/*splat", toNodeHandler(auth));
+
+// Stripe webhook needs the raw request body for signature verification.
+app.post("/api/payments/webhook", express.raw({ type: "application/json" }), handleStripeWebhook);
 
 app.use(express.json());
 
@@ -40,6 +45,7 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/applications", applicationRoutes);
 app.use("/api/tutor", tutorRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/payments", paymentRoutes);
 
 app.use((_req, res) => {
     res.status(404).json({ success: false, message: "Route not found" });

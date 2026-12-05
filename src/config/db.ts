@@ -18,11 +18,19 @@ export async function ensureDbIndexes(database: Db = db): Promise<void> {
                 name: "uniq_tuitionId_studentEmail",
             },
         );
+        await database.collection("payments").createIndex(
+            { transactionId: 1 },
+            {
+                unique: true,
+                name: "uniq_payments_transactionId",
+                sparse: true,
+            },
+        );
         indexesEnsured = true;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(
-            `Failed to ensure applications unique index (tuitionId+studentEmail). ` +
+            `Failed to ensure required database indexes. ` +
             `No data was deleted. Resolve duplicate/conflicting index state manually, then restart. ${message}`,
         );
     }
