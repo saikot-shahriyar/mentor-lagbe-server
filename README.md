@@ -59,9 +59,9 @@ The project includes a **server-side admin bootstrap script** (no public admin s
 ### Configure these variables in `.env`
 
 ```env
-ADMIN_NAME=Your Admin Name
-ADMIN_EMAIL=admin@example.com
-ADMIN_BOOTSTRAP_PASSWORD=your_strong_admin_password
+ADMIN_NAME=Mr. Shahriyar
+ADMIN_EMAIL=shahriyar@mentorlagbe.com
+ADMIN_BOOTSTRAP_PASSWORD=fhfX12hg@jfgM
 ```
 
 ### How it works
@@ -83,7 +83,7 @@ ADMIN_BOOTSTRAP_PASSWORD=your_strong_admin_password
 - After sign-in, the account should have the `admin` role and can access admin-only APIs (protected by JWT + admin role middleware).
 - **Do not publish real admin credentials in README, commits, screenshots, or GitHub issues.**
 
-## Seed Data (AI-style connected demo data)
+## Seed Data
 
 The seed script (`scripts/seed.ts`) creates deterministic, idempotent demo data for local/test use.
 
