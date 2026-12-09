@@ -27,6 +27,134 @@ function toObjectId(value: string): ObjectId | null {
     return new ObjectId(value);
 }
 
+type ReconcileResult =
+    | { kind: "active" }
+    | { kind: "cleared" }
+    | { kind: "pending" };
+
+function isActiveSubscriptionStatus(status: Stripe.Subscription.Status | string | null | undefined): boolean {
+    return status === "active" || status === "trialing";
+}
+
+/**
+ * Reconcile a completed Checkout Session that is still stored as "pending" on the user.
+ * - If it belongs to a different user (metadata mismatch) or is not a subscription: clear stale pending markers.
+ * - If subscription is active/trialing for this user: bind/sync and report active.
+ * - If subscription exists but not active yet (incomplete/etc): keep pending (do not create duplicate).
+ * - If subscription is canceled/unpaid/expired: clear pending markers so user can start over.
+ */
+async function reconcileCompletedCheckoutSession(
+    stripe: Stripe,
+    session: Stripe.Checkout.Session,
+    userObjectId: ObjectId,
+): Promise<ReconcileResult> {
+    const db = getDB();
+    const usersCol = db.collection<DbUserDoc>("users");
+    const user = await usersCol.findOne(
+        { _id: userObjectId },
+        { projection: { _id: 1, role: 1, plan: 1, stripeSubscriptionId: 1, stripePendingCheckoutSessionId: 1 } },
+    );
+    if (!user) return { kind: "cleared" };
+
+    // Only reconcile the session that is actually pending for this user.
+    if (!user.stripePendingCheckoutSessionId || user.stripePendingCheckoutSessionId !== session.id) {
+        return { kind: "cleared" };
+    }
+
+    const meta = session.metadata ?? {};
+    const metaUserId = typeof meta.userId === "string" ? meta.userId.trim() : "";
+    const metaRole = typeof meta.userRole === "string" ? meta.userRole.trim() : "";
+    const sessionBelongsToUser =
+        session.mode === "subscription" &&
+        metaUserId === userObjectId.toString() &&
+        (metaRole === "student" || metaRole === "tutor") &&
+        user.role === metaRole;
+
+    const clearPending = async () => {
+        await usersCol.updateOne(
+            { _id: userObjectId, stripePendingCheckoutSessionId: session.id },
+            { $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
+        );
+    };
+
+    if (!sessionBelongsToUser) {
+        await clearPending();
+        return { kind: "cleared" };
+    }
+
+    const subscriptionId =
+        typeof session.subscription === "string" ? session.subscription : session.subscription?.id ?? null;
+    const customerId = typeof session.customer === "string" ? session.customer : session.customer?.id ?? null;
+
+    if (!subscriptionId) {
+        // Completed subscription checkout without subscription id is unexpected; clear to unblock.
+        await clearPending();
+        return { kind: "cleared" };
+    }
+
+    // If user already has a different active subscription, just clear stale pending.
+    if (user.stripeSubscriptionId && user.stripeSubscriptionId !== subscriptionId) {
+        await clearPending();
+        return user.plan === "pro" ? { kind: "active" } : { kind: "cleared" };
+    }
+
+    let subscription: Stripe.Subscription;
+    try {
+        subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    } catch {
+        // Can't confirm; treat as pending to avoid duplicate subscription creation.
+        return { kind: "pending" };
+    }
+
+    const subMeta = subscription.metadata ?? {};
+    if (subMeta.userId !== userObjectId.toString() || subMeta.userRole !== user.role) {
+        await clearPending();
+        return { kind: "cleared" };
+    }
+
+    const subCustomerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id ?? customerId;
+    const status = subscription.status;
+
+    if (isActiveSubscriptionStatus(status)) {
+        const set: Record<string, unknown> = {
+            plan: "pro",
+            stripeSubscriptionId: subscriptionId,
+        };
+        if (subCustomerId) set.stripeCustomerId = subCustomerId;
+        if (typeof session.id === "string") set.stripeLastCheckoutSessionId = session.id;
+        await usersCol.updateOne(
+            { _id: userObjectId, $or: [{ stripeSubscriptionId: { $exists: false } } as any, { stripeSubscriptionId: null } as any, { stripeSubscriptionId: subscriptionId }] },
+            { $set: set, $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
+        );
+        return { kind: "active" };
+    }
+
+    if (status === "canceled" || status === "unpaid" || status === "incomplete_expired") {
+        const unset: Record<string, ""> = { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" };
+        // Only unbind if this subscription is the one stored (or none stored).
+        const filter: Record<string, unknown> = { _id: userObjectId, stripePendingCheckoutSessionId: session.id };
+        const update: Record<string, unknown> = { $unset: unset };
+        if (user.stripeSubscriptionId === subscriptionId) {
+            update.$set = { plan: "free" };
+            (update.$unset as Record<string, "">).stripeSubscriptionId = "";
+        }
+        await usersCol.updateOne(filter, update);
+        return { kind: "cleared" };
+    }
+
+    // incomplete/past_due/trialing-not-started etc: do not create a new checkout; wait for webhook/Stripe.
+    // But bind subscription id if it's the same pending session (safe) so invoice webhook can proceed.
+    if (!user.stripeSubscriptionId) {
+        const set: Record<string, unknown> = { stripeSubscriptionId: subscriptionId };
+        if (subCustomerId) set.stripeCustomerId = subCustomerId;
+        await usersCol.updateOne(
+            { _id: userObjectId, stripePendingCheckoutSessionId: session.id, stripeSubscriptionId: { $exists: false } },
+            { $set: set },
+        );
+    }
+    return { kind: "pending" };
+}
+
 export async function createCheckoutSession(
     req: Request,
     res: Response,
@@ -138,13 +266,32 @@ export async function createCheckoutSession(
                         },
                         { $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
                     );
+                    pendingId = undefined;
+                    opToken = undefined;
                 } else if (existing.status === "complete") {
-                    // Do not create a new checkout if the session is complete but may not be synced yet.
-                    res.status(409).json({
-                        success: false,
-                        message: "A checkout session is already completed. Please refresh and try again if needed.",
-                    });
-                    return;
+                    // Reconcile stale completed sessions (webhook may have been delayed/missed).
+                    const reconciled = await reconcileCompletedCheckoutSession(stripe, existing, user._id);
+                    if (reconciled.kind === "active") {
+                        res.status(400).json({
+                            success: false,
+                            message: "You already have a Pro plan.",
+                        });
+                        return;
+                    }
+                    if (reconciled.kind === "cleared") {
+                        // Session is complete but not an active subscription for this user anymore (or stale).
+                        // Pending state was cleared; allow a fresh checkout below.
+                        pendingId = undefined;
+                        opToken = undefined;
+                    } else {
+                        // Still pending confirmation/processing (e.g. invoice not bound yet). Do not create a duplicate.
+                        res.status(409).json({
+                            success: false,
+                            message: "A checkout session is already completed. Please refresh and try again if needed.",
+                            data: { sessionId: existing.id, status: "pending_confirmation" },
+                        });
+                        return;
+                    }
                 } else {
                     // Unknown/non-open state: do not clear another request's state blindly.
                     res.status(409).json({
@@ -153,8 +300,6 @@ export async function createCheckoutSession(
                     });
                     return;
                 }
-                pendingId = undefined;
-                opToken = undefined;
             } catch {
                 // Stripe API/network error: do not clear pending state; ask user to retry.
                 res.status(503).json({
@@ -211,11 +356,22 @@ export async function createCheckoutSession(
                             );
                             pendingId = undefined;
                         } else if (existing2.status === "complete") {
-                            res.status(409).json({
-                                success: false,
-                                message: "A checkout session is already completed. Please refresh and try again if needed.",
-                            });
-                            return;
+                            const reconciled2 = await reconcileCompletedCheckoutSession(stripe, existing2, objectId);
+                            if (reconciled2.kind === "active") {
+                                res.status(400).json({ success: false, message: "You already have a Pro plan." });
+                                return;
+                            }
+                            if (reconciled2.kind === "cleared") {
+                                pendingId = undefined;
+                                opToken = undefined;
+                            } else {
+                                res.status(409).json({
+                                    success: false,
+                                    message: "A checkout session is already completed. Please refresh and try again if needed.",
+                                    data: { sessionId: existing2.id, status: "pending_confirmation" },
+                                });
+                                return;
+                            }
                         } else {
                             res.status(409).json({
                                 success: false,
@@ -351,7 +507,7 @@ export async function createCheckoutSession(
     }
 }
 
-async function handleCheckoutSessionCompleted(_stripe: Stripe, event: Stripe.Event): Promise<void> {
+async function handleCheckoutSessionCompleted(stripe: Stripe, event: Stripe.Event): Promise<void> {
     const session = event.data.object as Stripe.Checkout.Session;
     if (session.mode !== "subscription") {
         return;
@@ -383,36 +539,107 @@ async function handleCheckoutSessionCompleted(_stripe: Stripe, event: Stripe.Eve
     if (customerId) setUpdate.stripeCustomerId = customerId;
     if (typeof session.id === "string" && session.id) setUpdate.stripeLastCheckoutSessionId = session.id;
 
+    // Clear pending checkout state once we see the matching session is terminal/owned by this user.
+    // This prevents a completed session from blocking future legitimate checkouts when invoice
+    // processing is delayed or arrives out of order.
+    const clearPendingForThisSession = {
+        $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } as const,
+    };
+
     if (subscriptionId) {
         if (!user.stripeSubscriptionId) {
+            // Only bind a new subscription when this checkout session is the one the user started.
             if (!user.stripePendingCheckoutSessionId || session.id !== user.stripePendingCheckoutSessionId) {
                 return;
             }
+            // Extra safety: retrieve subscription and confirm metadata ownership/role before binding.
+            let subscription: Stripe.Subscription;
+            try {
+                subscription = await stripe.subscriptions.retrieve(subscriptionId);
+            } catch {
+                throw new Error("Unable to retrieve subscription for checkout.session.completed; retry later.");
+            }
+            const subMeta = subscription.metadata ?? {};
+            if (subMeta.userId !== userIdRaw || subMeta.userRole !== user.role) {
+                // Metadata mismatch: do not bind. Clear pending only if it matches this session to avoid deadlock.
+                await usersCol.updateOne(
+                    { _id: userObjectId, stripePendingCheckoutSessionId: session.id },
+                    clearPendingForThisSession,
+                );
+                return;
+            }
+            const subCustomerId =
+                typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id ?? customerId;
+            if (subCustomerId) setUpdate.stripeCustomerId = subCustomerId;
             setUpdate.stripeSubscriptionId = subscriptionId;
+
+            // Bind subscription (ownership proven). Clear pending only when active/trialing or terminal.
+            // If incomplete/past_due, keep pending marker so createCheckoutSession cannot create a duplicate.
+            const subStatus = subscription.status;
+            const subIsActive = isSubscriptionActiveStatus(subStatus);
+            const subIsTerminal = subStatus === "canceled" || subStatus === "unpaid" || subStatus === "incomplete_expired";
+            const bindUpdate: Record<string, unknown> = { $set: setUpdate };
+            if (subIsActive || subIsTerminal) {
+                (bindUpdate as any).$unset = { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" };
+            }
+            if (subIsActive) {
+                (setUpdate as Record<string, unknown>).plan = "pro";
+            }
+
             const result = await usersCol.updateOne(
                 {
                     _id: userObjectId,
                     stripeSubscriptionId: { $exists: false },
                     stripePendingCheckoutSessionId: session.id,
                 },
-                { $set: setUpdate, $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
+                bindUpdate,
             );
             if (result.matchedCount === 0) {
+                // Another process handled it; best-effort clear if this session is still pending and now safe.
+                if (subIsActive || subIsTerminal) {
+                    await usersCol.updateOne(
+                        { _id: userObjectId, stripePendingCheckoutSessionId: session.id },
+                        clearPendingForThisSession,
+                    );
+                }
                 return;
             }
             return;
         }
+
         if (user.stripeSubscriptionId !== subscriptionId) {
+            // Different subscription than the one currently associated. Do not overwrite.
+            // If this event corresponds to the user's pending session (e.g. stale/old flow), clear pending.
+            if (user.stripePendingCheckoutSessionId && session.id === user.stripePendingCheckoutSessionId) {
+                await usersCol.updateOne(
+                    { _id: userObjectId, stripePendingCheckoutSessionId: session.id },
+                    clearPendingForThisSession,
+                );
+            }
             return;
         }
-        // Idempotent re-association for same subscription
+
+        // Idempotent re-association for same subscription.
+        // Only clear pending when subscription is active/trialing or terminal to avoid duplicate checkout during incomplete states.
         setUpdate.stripeSubscriptionId = subscriptionId;
+        let clearPending = false;
+        try {
+            const existingSub = await stripe.subscriptions.retrieve(subscriptionId);
+            const st = existingSub.status;
+            clearPending = isSubscriptionActiveStatus(st) || st === "canceled" || st === "unpaid" || st === "incomplete_expired";
+            if (isSubscriptionActiveStatus(st)) setUpdate.plan = "pro";
+            if (st === "canceled" || st === "unpaid" || st === "incomplete_expired") {
+                // Don't force plan=free here; deletion/update handlers own terminal transitions, but safe to unbind pending.
+            }
+        } catch {
+            // If we can't confirm status, be conservative: keep pending markers.
+            clearPending = false;
+        }
+        const sameSubUpdate: Record<string, unknown> = { $set: setUpdate };
+        if (clearPending) sameSubUpdate.$unset = { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" };
         await usersCol.updateOne(
-            {
-                _id: userObjectId,
-                stripeSubscriptionId: subscriptionId,
-            },
-            { $set: setUpdate, $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
+            { _id: userObjectId, stripeSubscriptionId: subscriptionId },
+            sameSubUpdate,
         );
         return;
     }
@@ -420,23 +647,22 @@ async function handleCheckoutSessionCompleted(_stripe: Stripe, event: Stripe.Eve
     // No subscription id in event: only set non-subscription association fields if no current sub stored.
     if (Object.keys(setUpdate).length === 0) {
         await usersCol.updateOne(
-            { _id: userObjectId, $or: [{ stripePendingCheckoutSessionId: { $exists: true } }, { stripeCheckoutOpToken: { $exists: true } }] },
-            { $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
+            { _id: userObjectId, stripePendingCheckoutSessionId: session.id },
+            clearPendingForThisSession,
         );
         return;
     }
     await usersCol.updateOne(
         {
             _id: userObjectId,
-            $or: [{ stripeSubscriptionId: { $exists: false } }],
+            $or: [{ stripeSubscriptionId: { $exists: false } } as any, { stripeSubscriptionId: null } as any],
+            ...(user.stripePendingCheckoutSessionId ? { stripePendingCheckoutSessionId: session.id } : {}),
         },
-        { $set: setUpdate, $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
+        { $set: setUpdate, ...clearPendingForThisSession },
     );
 }
 
-async function handleInvoicePaid(stripe: Stripe, event: Stripe.Event): Promise<void> {
-    const invoice = event.data.object as Stripe.Invoice;
-    let subscriptionId: string | null = null;
+function extractInvoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
     const invAny = invoice as {
         parent?: {
             type?: string;
@@ -444,17 +670,28 @@ async function handleInvoicePaid(stripe: Stripe, event: Stripe.Event): Promise<v
         } | null;
         subscription?: string | { id?: string } | null;
     };
-    if (
-        invAny.parent?.type === "subscription_details" &&
-        invAny.parent?.subscription_details?.subscription
-    ) {
+    if (invAny.parent?.type === "subscription_details" && invAny.parent?.subscription_details?.subscription) {
         const subRef = invAny.parent.subscription_details.subscription;
-        subscriptionId = typeof subRef === "string" ? subRef : subRef.id ?? null;
+        return typeof subRef === "string" ? subRef : subRef.id ?? null;
     }
-    if (!subscriptionId && invAny.subscription) {
+    if (invAny.subscription) {
         const legacySub = invAny.subscription;
-        subscriptionId = typeof legacySub === "string" ? legacySub : legacySub.id ?? null;
+        return typeof legacySub === "string" ? legacySub : legacySub.id ?? null;
     }
+    // Stripe newer API shapes can expose subscription on lines/parent differently; best-effort fallback.
+    const anyInv = invoice as unknown as { lines?: { data?: Array<{ parent?: { subscription_item_details?: { subscription?: string | { id?: string } | null } } }> } };
+    const lineSub = anyInv.lines?.data?.[0]?.parent?.subscription_item_details?.subscription;
+    if (lineSub) return typeof lineSub === "string" ? lineSub : lineSub.id ?? null;
+    return null;
+}
+
+function isSubscriptionActiveStatus(status: Stripe.Subscription.Status | string | null | undefined): boolean {
+    return status === "active" || status === "trialing";
+}
+
+async function handleInvoicePaid(stripe: Stripe, event: Stripe.Event): Promise<void> {
+    const invoice = event.data.object as Stripe.Invoice;
+    const subscriptionId = extractInvoiceSubscriptionId(invoice);
     if (!subscriptionId) {
         // Not a subscription invoice; ignore for subscription sync.
         return;
@@ -490,25 +727,50 @@ async function handleInvoicePaid(stripe: Stripe, event: Stripe.Event): Promise<v
     if (user.stripeSubscriptionId && user.stripeSubscriptionId !== subscriptionId) {
         return;
     }
+
     if (!user.stripeSubscriptionId) {
-        // Do not use stripeLastCheckoutSessionId to re-establish ownership after cancellation/unbind.
+        // Bind only when we can prove this subscription belongs to the user's pending checkout.
         if (!user.stripePendingCheckoutSessionId) {
             return;
         }
+        let ownsSubscription = false;
         try {
             const sessions = await stripe.checkout.sessions.list({ subscription: subscriptionId, limit: 10 });
-            const hasMatch = sessions.data.some(
-                (s) => s.id && s.id === user.stripePendingCheckoutSessionId,
-            );
-            if (!hasMatch) {
-                return;
-            }
+            ownsSubscription = sessions.data.some((s) => s.id && s.id === user.stripePendingCheckoutSessionId);
         } catch {
             throw new Error("Unable to verify checkout session for unbound subscription invoice; retry later.");
         }
-        // Pending checkout is verified for this subscription but subscription not yet bound on user.
-        // Do not acknowledge as processed; allow retry after checkout.session.completed binds it.
-        throw new Error("Subscription not yet bound to user; retry after checkout.session.completed.");
+        if (!ownsSubscription) {
+            return;
+        }
+        // Atomically bind the subscription to this user (only if still unbound and pending matches).
+        const bindSet: Record<string, unknown> = { stripeSubscriptionId: subscriptionId };
+        const subCustomerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id;
+        if (subCustomerId) bindSet.stripeCustomerId = subCustomerId;
+        // Bind subscription now (proven ownership). Clear pending markers only when subscription is already active/trialing;
+        // otherwise keep pending marker to prevent duplicate checkout creation while Stripe completes activation.
+        const bindUnset: Record<string, ""> = {};
+        if (isSubscriptionActiveStatus(subscription.status)) {
+            bindUnset.stripePendingCheckoutSessionId = "";
+            bindUnset.stripeCheckoutOpToken = "";
+        }
+        const bindUpdate: Record<string, unknown> = { $set: bindSet };
+        if (Object.keys(bindUnset).length > 0) bindUpdate.$unset = bindUnset;
+        const bound = await usersCol.updateOne(
+            {
+                _id: userObjectId,
+                $or: [{ stripeSubscriptionId: { $exists: false } } as any, { stripeSubscriptionId: null } as any],
+                stripePendingCheckoutSessionId: user.stripePendingCheckoutSessionId,
+            },
+            bindUpdate,
+        );
+        if (bound.matchedCount === 0) {
+            // Re-read; if already bound to same subscription by another handler, continue.
+            const refreshed = await usersCol.findOne({ _id: userObjectId }, { projection: { stripeSubscriptionId: 1 } });
+            if (refreshed?.stripeSubscriptionId !== subscriptionId) {
+                throw new Error("Subscription binding race; retry later.");
+            }
+        }
     }
 
     const invoiceId = invoice.id;
@@ -523,15 +785,19 @@ async function handleInvoicePaid(stripe: Stripe, event: Stripe.Event): Promise<v
         const sync: Record<string, unknown> = { stripeSubscriptionId: subscriptionId };
         const subCustomerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id;
         if (subCustomerId) sync.stripeCustomerId = subCustomerId;
-        if (user.plan !== "pro") sync.plan = "pro";
-        // Only apply if still current (atomic guard not necessary here but be safe)
-        await usersCol.updateOne(
-            {
-                _id: userObjectId,
-                stripeSubscriptionId: subscriptionId,
-            },
-            { $set: sync },
-        );
+        if (user.plan !== "pro" && isSubscriptionActiveStatus(subscription.status)) sync.plan = "pro";
+        if (isSubscriptionActiveStatus(subscription.status)) {
+            // Safe cleanup for matching current subscription.
+            await usersCol.updateOne(
+                { _id: userObjectId, stripeSubscriptionId: subscriptionId },
+                { $set: sync, $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
+            );
+        } else {
+            await usersCol.updateOne(
+                { _id: userObjectId, stripeSubscriptionId: subscriptionId },
+                { $set: sync },
+            );
+        }
         return;
     }
 
@@ -582,37 +848,56 @@ async function handleInvoicePaid(stripe: Stripe, event: Stripe.Event): Promise<v
             const sync2: Record<string, unknown> = { stripeSubscriptionId: subscriptionId };
             const subCustomerId2 = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id;
             if (subCustomerId2) sync2.stripeCustomerId = subCustomerId2;
-            if (user.plan !== "pro") sync2.plan = "pro";
-            if (Object.keys(sync2).length > 0) {
-                await usersCol.updateOne(
-                    {
-                        _id: userObjectId,
-                        stripeSubscriptionId: subscriptionId,
-                    },
-                    { $set: sync2 },
-                );
+            if (user.plan !== "pro" && isSubscriptionActiveStatus(subscription.status)) sync2.plan = "pro";
+            const upd: Record<string, unknown> = { $set: sync2 };
+            if (isSubscriptionActiveStatus(subscription.status)) {
+                upd.$unset = { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" };
             }
+            await usersCol.updateOne(
+                { _id: userObjectId, stripeSubscriptionId: subscriptionId },
+                upd,
+            );
             return;
         }
         throw err;
     }
 
-    const finalSync: Record<string, unknown> = { plan: "pro", stripeSubscriptionId: subscriptionId };
+    // Only activate Pro when Stripe confirms the subscription is actually active/trialing.
+    // (invoice.paid is the payment signal; subscription status guards against incomplete states.)
+    const finalSync: Record<string, unknown> = { stripeSubscriptionId: subscriptionId };
     const subCustomerIdFinal = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id;
     if (subCustomerIdFinal) finalSync.stripeCustomerId = subCustomerIdFinal;
+    if (isSubscriptionActiveStatus(subscription.status)) {
+        finalSync.plan = "pro";
+        // Clear pending checkout markers once we've recorded a successful paid invoice for this sub.
+        finalSync.stripePendingCheckoutSessionId = undefined;
+        finalSync.stripeCheckoutOpToken = undefined;
+    }
+    const unset: Record<string, ""> = {};
+    if (isSubscriptionActiveStatus(subscription.status)) {
+        unset.stripePendingCheckoutSessionId = "";
+        unset.stripeCheckoutOpToken = "";
+    }
+    const updateDoc: Record<string, unknown> = { $set: finalSync };
+    // Do not persist undefined sentinel
+    delete (finalSync as Record<string, unknown>).stripePendingCheckoutSessionId;
+    delete (finalSync as Record<string, unknown>).stripeCheckoutOpToken;
+    if (Object.keys(unset).length > 0) updateDoc.$unset = unset;
+
     await usersCol.updateOne(
         {
             _id: userObjectId,
             stripeSubscriptionId: subscriptionId,
         },
-        { $set: finalSync },
+        updateDoc,
     );
 }
 
 async function handleInvoicePaymentFailed(_stripe: Stripe, event: Stripe.Event): Promise<void> {
     const invoice = event.data.object as Stripe.Invoice;
-    // Do not create successful payment records. Optionally could sync status, but avoid inventing policy.
-    // For now, no DB changes to user plan/payment records.
+    // Do not create successful payment records. Avoid guessing policy on initial failure;
+    // Stripe subscription.updated/deleted will drive plan changes (e.g. past_due -> keep, unpaid/canceled -> free).
+    // We intentionally do not downgrade here to avoid blocking access during Stripe's retry window.
     void invoice;
 }
 
@@ -642,22 +927,32 @@ async function handleSubscriptionUpdated(_stripe: Stripe, event: Stripe.Event): 
         _id: userObjectId,
         stripeSubscriptionId: sub.id,
     };
+    const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer?.id ?? null;
 
     if (status === "active" || status === "trialing") {
-        await usersCol.updateOne(baseFilter, { $set: { plan: "pro" } });
+        const set: Record<string, unknown> = { plan: "pro" };
+        if (customerId) set.stripeCustomerId = customerId;
+        await usersCol.updateOne(baseFilter, { $set: set, $unset: { stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } });
         return;
     }
     if (status === "past_due") {
         // Keep access during Stripe retry window; do not downgrade immediately.
-        await usersCol.updateOne(baseFilter, { $set: {} });
+        const set: Record<string, unknown> = {};
+        if (customerId) set.stripeCustomerId = customerId;
+        if (Object.keys(set).length > 0) {
+            await usersCol.updateOne(baseFilter, { $set: set });
+        }
         return;
     }
     if (status === "canceled" || status === "unpaid" || status === "incomplete_expired") {
-        await usersCol.updateOne(baseFilter, { $set: { plan: "free" }, $unset: { stripeSubscriptionId: "" } });
+        // Downgrade and unbind only this subscription. Also clear pending markers if they belong to this stale flow.
+        await usersCol.updateOne(baseFilter, { $set: { plan: "free" }, $unset: { stripeSubscriptionId: "", stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } });
         return;
     }
-    // For other statuses (e.g. incomplete, paused) be conservative: do not change plan.
-    await usersCol.updateOne(baseFilter, { $set: {} });
+    // For other statuses (e.g. incomplete, paused) be conservative: do not flip plan.
+    if (customerId) {
+        await usersCol.updateOne(baseFilter, { $set: { stripeCustomerId: customerId } });
+    }
 }
 
 async function handleSubscriptionDeleted(_stripe: Stripe, event: Stripe.Event): Promise<void> {
@@ -681,8 +976,175 @@ async function handleSubscriptionDeleted(_stripe: Stripe, event: Stripe.Event): 
     }
     await usersCol.updateOne(
         { _id: userObjectId, stripeSubscriptionId: sub.id },
-        { $set: { plan: "free" }, $unset: { stripeSubscriptionId: "" } },
+        { $set: { plan: "free" }, $unset: { stripeSubscriptionId: "", stripePendingCheckoutSessionId: "", stripeCheckoutOpToken: "" } },
     );
+}
+
+function getSessionSubscriptionId(session: Stripe.Checkout.Session): string | null {
+    return typeof session.subscription === "string" ? session.subscription : session.subscription?.id ?? null;
+}
+function getSessionCustomerId(session: Stripe.Checkout.Session): string | null {
+    return typeof session.customer === "string" ? session.customer : session.customer?.id ?? null;
+}
+
+export async function verifyCheckoutSession(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+): Promise<void> {
+    try {
+        const sub = req.user?.sub;
+        if (typeof sub !== "string" || !sub.trim()) {
+            res.status(401).json({ success: false, message: "Unauthorized: valid authentication token required." });
+            return;
+        }
+        const userObjectId = toObjectId(sub);
+        if (!userObjectId) {
+            res.status(401).json({ success: false, message: "Unauthorized: invalid user identity in token." });
+            return;
+        }
+
+        const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId.trim() : "";
+        if (!sessionId || !sessionId.startsWith("cs_")) {
+            res.status(400).json({ success: false, message: "A valid Stripe Checkout Session ID is required." });
+            return;
+        }
+
+        let stripe: Stripe;
+        try {
+            stripe = getStripeClient();
+        } catch (stripeConfigError) {
+            const message = stripeConfigError instanceof Error ? stripeConfigError.message : "Stripe is not configured.";
+            res.status(503).json({ success: false, message });
+            return;
+        }
+
+        let session: Stripe.Checkout.Session;
+        try {
+            session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["subscription"] });
+        } catch {
+            res.status(404).json({ success: false, message: "Checkout session not found." });
+            return;
+        }
+
+        // Verify ownership against authenticated user via Stripe metadata (source of truth).
+        const meta = session.metadata ?? {};
+        const metaUserId = typeof meta.userId === "string" ? meta.userId.trim() : "";
+        const metaRole = typeof meta.userRole === "string" ? meta.userRole.trim() : "";
+        if (metaUserId !== userObjectId.toString() || (metaRole !== "student" && metaRole !== "tutor")) {
+            res.status(403).json({ success: false, message: "Forbidden: this checkout session does not belong to the authenticated user." });
+            return;
+        }
+
+        const db = getDB();
+        const usersCol = db.collection<DbUserDoc>("users");
+        const user = await usersCol.findOne(
+            { _id: userObjectId },
+            { projection: { _id: 1, role: 1, plan: 1, stripeSubscriptionId: 1, stripeCustomerId: 1, stripePendingCheckoutSessionId: 1 } },
+        );
+        if (!user) {
+            res.status(404).json({ success: false, message: "User not found." });
+            return;
+        }
+        if (user.role !== metaRole) {
+            res.status(403).json({ success: false, message: "Forbidden: checkout session role does not match user role." });
+            return;
+        }
+
+        const subscriptionId = getSessionSubscriptionId(session);
+        const customerId = getSessionCustomerId(session);
+        let subscriptionStatus: string | null = null;
+        let subscription: Stripe.Subscription | null = null;
+        if (subscriptionId) {
+            const subObj = session.subscription;
+            if (subObj && typeof subObj === "object" && "status" in subObj) {
+                subscription = subObj as Stripe.Subscription;
+            } else {
+                try {
+                    subscription = await stripe.subscriptions.retrieve(subscriptionId);
+                } catch {
+                    subscription = null;
+                }
+            }
+            subscriptionStatus = subscription?.status ?? null;
+        }
+
+        // Safe reconciliation: only for this user's session and only using Stripe-verified facts.
+        // This helps when webhook delivery is delayed, but never trusts client-sent status.
+        if (session.mode === "subscription" && session.status === "complete" && subscription && subscriptionId) {
+            const subMeta = subscription.metadata ?? {};
+            const subOwned = subMeta.userId === userObjectId.toString() && subMeta.userRole === user.role;
+            const canBind =
+                subOwned &&
+                (!user.stripeSubscriptionId || user.stripeSubscriptionId === subscriptionId) &&
+                (!user.stripePendingCheckoutSessionId || user.stripePendingCheckoutSessionId === session.id);
+
+            if (canBind) {
+                const set: Record<string, unknown> = { stripeLastCheckoutSessionId: session.id };
+                if (customerId) set.stripeCustomerId = customerId;
+                if (subscriptionId) set.stripeSubscriptionId = subscriptionId;
+
+                const isActive = isActiveSubscriptionStatus(subscription.status);
+                const isTerminal = subscription.status === "canceled" || subscription.status === "unpaid" || subscription.status === "incomplete_expired";
+                if (isActive) {
+                    set.plan = "pro";
+                }
+
+                const unset: Record<string, ""> = {};
+                // Clear pending only when it matches this session AND the subscription is in a safe terminal/active state.
+                // For incomplete/past_due, keep pending to prevent duplicate checkout creation.
+                if (user.stripePendingCheckoutSessionId === session.id && (isActive || isTerminal)) {
+                    unset.stripePendingCheckoutSessionId = "";
+                    unset.stripeCheckoutOpToken = "";
+                }
+                // If terminal and this is the stored subscription, unbind it.
+                if (isTerminal && user.stripeSubscriptionId === subscriptionId) {
+                    set.plan = "free";
+                    unset.stripeSubscriptionId = "";
+                }
+
+                const update: Record<string, unknown> = { $set: set };
+                if (Object.keys(unset).length > 0) update.$unset = unset;
+                await usersCol.updateOne(
+                    {
+                        _id: userObjectId,
+                        $or: [{ stripeSubscriptionId: { $exists: false } } as any, { stripeSubscriptionId: null } as any, { stripeSubscriptionId: subscriptionId }],
+                    },
+                    update,
+                );
+            }
+        }
+
+        const freshUser = await usersCol.findOne(
+            { _id: userObjectId },
+            { projection: { plan: 1, stripeSubscriptionId: 1 } },
+        );
+
+        const paidOrActive =
+            session.payment_status === "paid" ||
+            subscriptionStatus === "active" ||
+            subscriptionStatus === "trialing";
+        const isPro = freshUser?.plan === "pro";
+        const confirmed = Boolean(isPro && paidOrActive && (!subscriptionId || freshUser?.stripeSubscriptionId === subscriptionId));
+
+        res.status(200).json({
+            success: true,
+            message: confirmed
+                ? "Payment confirmed and subscription is active."
+                : "Checkout session verified. Payment confirmation is still pending.",
+            data: {
+                sessionId: session.id,
+                sessionStatus: session.status ?? null,
+                paymentStatus: session.payment_status ?? null,
+                subscriptionId,
+                subscriptionStatus,
+                plan: freshUser?.plan === "pro" ? "pro" : "free",
+                confirmed,
+            },
+        });
+    } catch (error) {
+        next(error);
+    }
 }
 
 export async function handleStripeWebhook(
