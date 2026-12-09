@@ -2,8 +2,15 @@ import { Router } from "express";
 import multer, { MulterError } from "multer";
 import type { NextFunction, Request, Response } from "express";
 
-import { getMyProfile, updateMyProfile, uploadMyProfileImage } from "../controllers/user.controller.js";
-import { verifyToken } from "../middlewares/auth.middleware.js";
+import {
+    addMyBookmark,
+    getMyBookmarks,
+    getMyProfile,
+    removeMyBookmark,
+    updateMyProfile,
+    uploadMyProfileImage,
+} from "../controllers/user.controller.js";
+import { verifyStudent, verifyToken } from "../middlewares/auth.middleware.js";
 
 const router = Router();
 
@@ -31,5 +38,9 @@ router.use(verifyToken);
 router.get("/me", getMyProfile);
 router.patch("/me", updateMyProfile);
 router.post("/me/image", handleImageUpload, uploadMyProfileImage);
+
+router.get("/me/bookmarks", verifyStudent, getMyBookmarks);
+router.post("/me/bookmarks", verifyStudent, addMyBookmark);
+router.delete("/me/bookmarks/:tuitionId", verifyStudent, removeMyBookmark);
 
 export default router;
