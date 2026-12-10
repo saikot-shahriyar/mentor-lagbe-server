@@ -59,9 +59,9 @@ The project includes a **server-side admin bootstrap script** (no public admin s
 ### Configure these variables in `.env`
 
 ```env
-ADMIN_NAME=Mr. Shahriyar
-ADMIN_EMAIL=shahriyar@mentorlagbe.com
-ADMIN_BOOTSTRAP_PASSWORD=fhfX12hg@jfgM
+ADMIN_NAME=Mr. Admin
+ADMIN_EMAIL=admin@mentorlagbe.com
+ADMIN_BOOTSTRAP_PASSWORD=Mentor123
 ```
 
 ### How it works
