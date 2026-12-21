@@ -1,12 +1,13 @@
 import type { NextFunction, Request, Response } from "express";
-import { ObjectId } from "mongodb";
+import { MongoServerError, ObjectId } from "mongodb";
 import { z } from "zod";
 
-import { getDB } from "../config/db.js";
+import { getDB, mongoClient } from "../config/db.js";
+import { ADMIN_ROLE_GUARD_ID, ADMIN_ROLE_GUARD_KIND } from "../lib/admin-role-guard.js";
 import {
-    excludeAdminBootstrapLockFilter,
-    isReservedAdminBootstrapLockId,
-} from "../lib/admin-bootstrap-lock.js";
+    excludeReservedUserDocsFilter,
+    isReservedUserDocId,
+} from "../lib/reserved-user-docs.js";
 
 const USER_ROLES = ["student", "tutor", "admin"] as const;
 type UserRole = (typeof USER_ROLES)[number];
@@ -113,7 +114,7 @@ export async function getAdminUsers(
         const db = getDB();
         const users = await db
             .collection<UserDocument>("users")
-            .find(excludeAdminBootstrapLockFilter)
+            .find(excludeReservedUserDocsFilter)
             .project(SAFE_USER_PROJECTION)
             .sort({ createdAt: -1 })
             .toArray();
@@ -140,7 +141,7 @@ export async function getAdminUserById(
             return;
         }
 
-        if (isReservedAdminBootstrapLockId(idResult.data)) {
+        if (isReservedUserDocId(idResult.data)) {
             res.status(404).json({ success: false, message: "User not found." });
             return;
         }
@@ -171,6 +172,37 @@ export async function getAdminUserById(
     }
 }
 
+type RoleUpdateOutcome =
+    | { status: "ok"; user: UserDocument }
+    | { status: "noop"; user: UserDocument }
+    | { status: "not_found" }
+    | { status: "last_admin" }
+    | { status: "conflict" };
+
+function isTransactionNotSupported(error: unknown): boolean {
+    if (!(error instanceof MongoServerError)) return false;
+    // Common codes/messages when transactions are unavailable (standalone mongod).
+    if (error.code === 20) return true; // IllegalOperation
+    const message = typeof error.message === "string" ? error.message : "";
+    return (
+        message.includes("Transaction numbers are only allowed on a replica set member or mongos") ||
+        message.includes("Transaction support is not available")
+    );
+}
+
+function isRetryableTransactionError(error: unknown): boolean {
+    if (!(error instanceof MongoServerError)) return false;
+    const hasTransientLabel =
+        typeof (error as MongoServerError & { hasErrorLabel?: (label: string) => boolean }).hasErrorLabel ===
+            "function" &&
+        (error as MongoServerError & { hasErrorLabel: (label: string) => boolean }).hasErrorLabel(
+            "TransientTransactionError",
+        );
+    if (hasTransientLabel) return true;
+    // WriteConflict can surface if the driver exhausted retries.
+    return error.code === 112;
+}
+
 export async function updateAdminUserRole(
     req: Request,
     res: Response,
@@ -189,7 +221,7 @@ export async function updateAdminUserRole(
             return;
         }
 
-        if (isReservedAdminBootstrapLockId(idResult.data)) {
+        if (isReservedUserDocId(idResult.data)) {
             res.status(404).json({ success: false, message: "User not found." });
             return;
         }
@@ -210,63 +242,113 @@ export async function updateAdminUserRole(
         }
 
         const db = getDB();
-        const users = db.collection<UserDocument>("users");
-        const targetUser = await users.findOne(
-            { _id: targetObjectId },
-            { projection: { _id: 1, role: 1 } },
-        );
+        const newRole: UserRole = bodyResult.data.role;
+        const session = mongoClient.startSession();
 
-        if (!targetUser) {
+        const outcomeRef: { current: RoleUpdateOutcome } = { current: { status: "conflict" } };
+        try {
+            await session.withTransaction(async () => {
+                const users = db.collection<UserDocument>("users");
+
+                // Serialize admin role changes by contending on a shared guard
+                // document in the users collection. This prevents write skew where
+                // two concurrent demotions both observe two admins and each demotes
+                // a different one, leaving zero admins.
+                await users.updateOne(
+                    { _id: ADMIN_ROLE_GUARD_ID },
+                    {
+                        $set: {
+                            kind: ADMIN_ROLE_GUARD_KIND,
+                            updatedAt: new Date(),
+                        },
+                        $setOnInsert: { createdAt: new Date() },
+                    },
+                    { upsert: true, session },
+                );
+
+                const targetUser = await users.findOne(
+                    { _id: targetObjectId },
+                    { projection: { _id: 1, role: 1 }, session },
+                );
+
+                if (!targetUser) {
+                    outcomeRef.current = { status: "not_found" };
+                    return;
+                }
+
+                const currentRole = targetUser.role;
+
+                if (currentRole === newRole) {
+                    const existing = await users.findOne(
+                        { _id: targetObjectId },
+                        { projection: SAFE_USER_PROJECTION, session },
+                    );
+                    if (!existing) {
+                        outcomeRef.current = { status: "not_found" };
+                        return;
+                    }
+                    outcomeRef.current = { status: "noop", user: existing };
+                    return;
+                }
+
+                // Protect last remaining admin from demotion.
+                if (currentRole === "admin" && newRole !== "admin") {
+                    const anotherAdmin = await users.findOne(
+                        {
+                            role: "admin",
+                            _id: { $ne: targetObjectId },
+                        },
+                        { projection: { _id: 1 }, session },
+                    );
+
+                    if (!anotherAdmin) {
+                        outcomeRef.current = { status: "last_admin" };
+                        return;
+                    }
+                }
+
+                // Atomically update role and revoke existing JWTs by incrementing tokenVersion.
+                // Include currentRole in filter to avoid racing updates.
+                const updated = await users.findOneAndUpdate(
+                    { _id: targetObjectId, role: currentRole },
+                    { $set: { role: newRole }, $inc: { tokenVersion: 1 } },
+                    { returnDocument: "after", projection: SAFE_USER_PROJECTION, session },
+                );
+
+                if (!updated) {
+                    outcomeRef.current = { status: "conflict" };
+                    return;
+                }
+
+                outcomeRef.current = { status: "ok", user: updated as UserDocument };
+            });
+        } finally {
+            await session.endSession();
+        }
+
+        if (outcomeRef.current.status === "not_found") {
             res.status(404).json({ success: false, message: "User not found." });
             return;
         }
 
-        const newRole: UserRole = bodyResult.data.role;
-        const currentRole = targetUser.role;
-
-        if (currentRole === newRole) {
-            const existing = await users.findOne(
-                { _id: targetObjectId },
-                { projection: SAFE_USER_PROJECTION },
-            );
-            res.json({
-                success: true,
-                message: "User role is already up to date.",
-                data: existing,
+        if (outcomeRef.current.status === "last_admin") {
+            res.status(400).json({
+                success: false,
+                message: "Cannot demote the last remaining admin.",
             });
             return;
         }
 
-        // Protect last remaining admin from demotion.
-        if (currentRole === "admin" && newRole !== "admin") {
-            const adminCount = await users.countDocuments({ role: "admin" });
-            if (adminCount <= 1) {
-                res.status(400).json({
-                    success: false,
-                    message: "Cannot demote the last remaining admin.",
-                });
-                return;
-            }
+        if (outcomeRef.current.status === "noop") {
+            res.json({
+                success: true,
+                message: "User role is already up to date.",
+                data: outcomeRef.current.user,
+            });
+            return;
         }
 
-        // Atomically update role and revoke existing JWTs by incrementing tokenVersion.
-        // Include currentRole in filter to avoid racing updates.
-        const updated = await users.findOneAndUpdate(
-            { _id: targetObjectId, role: currentRole },
-            { $set: { role: newRole }, $inc: { tokenVersion: 1 } },
-            { returnDocument: "after", projection: SAFE_USER_PROJECTION },
-        );
-
-        if (!updated) {
-            // Role may have changed concurrently; re-read for a clear response.
-            const latest = await users.findOne(
-                { _id: targetObjectId },
-                { projection: SAFE_USER_PROJECTION },
-            );
-            if (!latest) {
-                res.status(404).json({ success: false, message: "User not found." });
-                return;
-            }
+        if (outcomeRef.current.status === "conflict") {
             res.status(409).json({
                 success: false,
                 message: "User role changed concurrently. Please retry.",
@@ -277,9 +359,26 @@ export async function updateAdminUserRole(
         res.json({
             success: true,
             message: "User role updated successfully.",
-            data: updated,
+            data: outcomeRef.current.user,
         });
     } catch (error) {
+        if (isTransactionNotSupported(error)) {
+            res.status(503).json({
+                success: false,
+                message:
+                    "Admin role changes require MongoDB transaction support (replica set or mongos).",
+            });
+            return;
+        }
+
+        if (isRetryableTransactionError(error)) {
+            res.status(409).json({
+                success: false,
+                message: "User role changed concurrently. Please retry.",
+            });
+            return;
+        }
+
         next(error);
     }
 }
@@ -390,7 +489,7 @@ export async function getAdminStats(
 
         const [totalUsers, totalStudents, totalTutors, pendingTuitions, approvedTuitions, revenueAgg] =
             await Promise.all([
-                users.countDocuments(excludeAdminBootstrapLockFilter),
+                users.countDocuments(excludeReservedUserDocsFilter),
                 users.countDocuments({ role: "student" }),
                 users.countDocuments({ role: "tutor" }),
                 tuitions.countDocuments({ approvalStatus: "pending" }),

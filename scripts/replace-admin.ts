@@ -5,7 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { ObjectId, type Collection, type Db } from "mongodb";
 
-import { excludeAdminBootstrapLockFilter } from "../src/lib/admin-bootstrap-lock.js";
+import { excludeReservedUserDocsFilter } from "../src/lib/reserved-user-docs.js";
 
 type SeedEnv = (typeof import("../src/config/env.js"))["env"];
 
@@ -97,7 +97,7 @@ const findTargetUser = async (
 ): Promise<UserDoc | null> => {
     const normalized = normalizeEmail(email);
     return users.findOne({
-        ...excludeAdminBootstrapLockFilter,
+        ...excludeReservedUserDocsFilter,
         email: { $regex: `^${escapeRegex(normalized)}$`, $options: "i" },
     });
 };
@@ -139,7 +139,7 @@ const verifyFinalState = async (users: Collection<UserDoc>, targetId: ObjectId):
 
     const remainingAdmins = await users
         .find(
-            { ...excludeAdminBootstrapLockFilter, role: "admin" },
+            { ...excludeReservedUserDocsFilter, role: "admin" },
             { projection: { _id: 1, email: 1, role: 1 } },
         )
         .toArray();
