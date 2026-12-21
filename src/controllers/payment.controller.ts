@@ -36,13 +36,6 @@ function isActiveSubscriptionStatus(status: Stripe.Subscription.Status | string 
     return status === "active" || status === "trialing";
 }
 
-/**
- * Reconcile a completed Checkout Session that is still stored as "pending" on the user.
- * - If it belongs to a different user (metadata mismatch) or is not a subscription: clear stale pending markers.
- * - If subscription is active/trialing for this user: bind/sync and report active.
- * - If subscription exists but not active yet (incomplete/etc): keep pending (do not create duplicate).
- * - If subscription is canceled/unpaid/expired: clear pending markers so user can start over.
- */
 async function reconcileCompletedCheckoutSession(
     stripe: Stripe,
     session: Stripe.Checkout.Session,

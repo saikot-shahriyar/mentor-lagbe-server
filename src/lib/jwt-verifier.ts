@@ -19,17 +19,7 @@ export interface VerifiedAuthTokenPayload extends JWTPayload {
     tokenVersion?: number;
 }
 
-/**
- * Verifies a BetterAuth-issued JWT using the backend's trusted JWKS endpoint.
- *
- * Security notes:
- * - Verifies signature via JWKS (asymmetric).
- * - Explicitly enforces expected signing algorithm(s) (rejects HS256/legacy tokens).
- * - Validates issuer and audience against trusted backend config.
- * - Validates exp/nbf/etc through jose jwtVerify.
- * - Rejects missing/invalid required claims.
- * - Never logs token contents.
- */
+
 export async function verifyAuthJwt(token: string): Promise<VerifiedAuthTokenPayload> {
     if (typeof token !== "string" || token.trim().length === 0) {
         throw new Error("Authentication token is required.");

@@ -6,21 +6,6 @@ import { ObjectId } from "mongodb";
 
 import type { Db } from "mongodb";
 
-/**
- * MentorLagbe seed script.
- *
- * This script is intentionally idempotent:
- * - Tutors/Students are looked up by email and reused when they already exist.
- * - Tuition listings and sample applications use deterministic `_id` values derived
- *   from stable seed keys, so repeated runs update the same documents instead of
- *   inserting duplicates.
- *
- * It never deletes existing data and never inserts BetterAuth user documents
- * directly. New Tutor/Student accounts are created through `auth.api.signUpEmail()`.
- * Applications are inserted only as deterministic seed records and do not overwrite
- * unrelated real applications.
- */
-
 const SEED_EMAIL_DOMAIN = "seed.mentorlagbe.dev";
 const FREE_TUTOR_TUITION_LIMIT = 2;
 const MINIMUM_SEED_PASSWORD_LENGTH = 8;

@@ -4,11 +4,6 @@ import { env } from "../config/env.js";
 
 let stripeClient: Stripe | null = null;
 
-/**
- * Returns a configured Stripe client (Test mode only).
- * - Does not log or expose secrets.
- * - Does not initialize during import; call only when handling payment requests.
- */
 export function getStripeClient(): Stripe {
     const secretKey = env.STRIPE_SECRET_KEY?.trim();
 

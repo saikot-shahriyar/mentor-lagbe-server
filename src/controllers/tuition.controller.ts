@@ -44,10 +44,7 @@ const parsePositiveIntParam = (value: unknown): number | null => {
     return parsed;
 };
 
-/**
- * Public endpoint: returns approved and active tuition listings with
- * server-side search, filtering (subject, classLevel, mode), and pagination.
- */
+
 export async function getPublicTuitions(
     req: Request,
     res: Response,
@@ -176,10 +173,6 @@ export async function getPublicTuitions(
     }
 }
 
-/**
- * Public endpoint: returns details for a single approved and active tuition.
- * Includes safe public tutor profile fields (no email/auth/private data).
- */
 export async function getPublicTuitionById(
     req: Request,
     res: Response,

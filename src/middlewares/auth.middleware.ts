@@ -53,10 +53,6 @@ function toObjectId(value: string): ObjectId | null {
     return ObjectId.isValid(value) ? new ObjectId(value) : null;
 }
 
-/**
- * Verifies a BetterAuth-issued JWT from `Authorization: Bearer <token>`.
- * Also enforces DB-backed tokenVersion revocation and uses DB role as authority.
- */
 export async function verifyToken(
     req: Request,
     res: Response,

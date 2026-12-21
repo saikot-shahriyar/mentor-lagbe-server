@@ -1,12 +1,5 @@
 import { ObjectId } from "mongodb";
 
-/**
- * Reserved operational lock document stored temporarily in `users` during
- * initial admin bootstrap. This is NOT a real user account.
- *
- * It uses a fixed ObjectId so it cannot collide with normal BetterAuth user IDs.
- * Cleanup must delete only this reserved lock document (by _id + kind + owner).
- */
 export const ADMIN_BOOTSTRAP_LOCK_ID = new ObjectId("0000000000000000ad00b007");
 export const ADMIN_BOOTSTRAP_LOCK_KIND = "admin_bootstrap_lock" as const;
 

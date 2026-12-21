@@ -1,10 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { getDB } from "../config/db.js";
 
-/**
- * Public endpoint: returns real aggregate platform statistics
- * from the existing MongoDB collections without fabricating values.
- */
 export async function getPlatformStats(
     _req: Request,
     res: Response,
