@@ -59,9 +59,9 @@ The project includes a **server-side admin bootstrap script** (no public admin s
 ### Configure these variables in `.env`
 
 ```env
-ADMIN_NAME=Mr. Admin
-ADMIN_EMAIL=admin@mentorlagbe.com
-ADMIN_BOOTSTRAP_PASSWORD=Mentor123
+ADMIN_NAME=Admin
+ADMIN_EMAIL=helloadmin@mentorlagbe.com
+ADMIN_BOOTSTRAP_PASSWORD=gugu2hhhUYbl
 ```
 
 ### How it works
@@ -92,9 +92,9 @@ To safely replace the current Admin account with a new Admin account (without de
 Set these in `.env` (or your target environment):
 
 ```env
-ADMIN_NAME=New Admin Name
-ADMIN_EMAIL=new-admin@example.com
-ADMIN_BOOTSTRAP_PASSWORD=strong-password-min-8-chars
+ADMIN_NAME=Admin
+ADMIN_EMAIL=helloadmin@mentorlagbe.com
+ADMIN_BOOTSTRAP_PASSWORD=gugu2hhhUYbl
 ```
 
 - If `ADMIN_EMAIL` does **not** exist in `users`, `ADMIN_NAME` and `ADMIN_BOOTSTRAP_PASSWORD` are required; the script creates the account through BetterAuth (`auth.api.signUpEmail`) so the password is hashed securely.
