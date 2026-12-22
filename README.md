@@ -83,6 +83,68 @@ ADMIN_BOOTSTRAP_PASSWORD=Mentor123
 - After sign-in, the account should have the `admin` role and can access admin-only APIs (protected by JWT + admin role middleware).
 - **Do not publish real admin credentials in README, commits, screenshots, or GitHub issues.**
 
+## Admin Replacement
+
+To safely replace the current Admin account with a new Admin account (without deleting the old Admin or leaving the database without an Admin):
+
+### Required environment variables
+
+Set these in `.env` (or your target environment):
+
+```env
+ADMIN_NAME=New Admin Name
+ADMIN_EMAIL=new-admin@example.com
+ADMIN_BOOTSTRAP_PASSWORD=strong-password-min-8-chars
+```
+
+- If `ADMIN_EMAIL` does **not** exist in `users`, `ADMIN_NAME` and `ADMIN_BOOTSTRAP_PASSWORD` are required; the script creates the account through BetterAuth (`auth.api.signUpEmail`) so the password is hashed securely.
+- If `ADMIN_EMAIL` **already** exists (for example, registered via `/sign-up`), its password is **never** overwritten; only `ADMIN_EMAIL` is required.
+- Changing `.env` alone does **not** update existing MongoDB accounts; you must run the replacement script explicitly.
+
+### How to run
+
+1. Preview changes safely without modifying the database:
+   ```bash
+   npm run replace-admin -- --dry-run
+   ```
+2. Run the replacement interactively (requires `YES` in development, or typing `DB_NAME` in production):
+   ```bash
+   npm run replace-admin
+   ```
+
+### What it guarantees
+
+- Uses a MongoDB transaction (and `ADMIN_ROLE_GUARD_ID` + `ADMIN_BOOTSTRAP_LOCK_ID`) to promote the target account to `admin`, demote all other admins to `student`, and increment `tokenVersion` on changed accounts.
+- Fails safely if the MongoDB deployment does not support transactions (replica set or `mongos` required).
+- Ensures exactly **one** `admin` account remains and immediately invalidates old Admin JWTs via `tokenVersion`.
+
+### Verification & recovery
+
+1. **Verify new Admin:** Sign in on the frontend `/sign-in` with the new `ADMIN_EMAIL` and password, navigate to `/dashboard/admin`, and confirm `/api/admin/stats` succeeds.
+2. **Verify old Admin demoted:** Any existing session/JWT for the previous Admin will receive `401`/`403` on `/api/admin/*`, and signing in again shows the `Student` role.
+3. **Recovery if interrupted:** If BetterAuth created the new account as `student` before a transaction failure, re-running `npm run replace-admin` will detect the existing account, skip signup (leaving its password intact), and complete the atomic role replacement.
+
+### Isolated MongoDB Atlas Replica Set Testing
+
+MongoDB transactions require a Replica Set or `mongos`. To verify real Replica Set transactions against the dedicated `mentorlagbe_admin_test` database (never the production database):
+
+1. Configure a dedicated Atlas database user with `readWrite` privileges **only** on `mentorlagbe_admin_test` (and restrict Network Access to your testing IP).
+2. Add the test connection string to a gitignored `.env.test` file (do **not** replace `MONGODB_URI`):
+   ```env
+   TEST_MONGODB_REPLICA_URI=mongodb+srv://<test-user>:<test-password>@<cluster-host>/mentorlagbe_admin_test?retryWrites=true&w=majority
+   TEST_MONGODB_DB_NAME=mentorlagbe_admin_test
+   ```
+3. Run the Replica Set verification suite:
+   ```bash
+   npm run test:replica
+   ```
+4. **Isolation & Cleanup:** The script fails closed if `TEST_MONGODB_REPLICA_URI` is missing, matches `MONGODB_URI`, omits/mismatches the `mentorlagbe_admin_test` database, or if production `DB_NAME` is missing or equals `mentorlagbe_admin_test`. It cleans up only the synthetic test documents it created in `users`.
+
+### Production Execution Prerequisites
+
+- Production MongoDB must be a Replica Set (MongoDB Atlas clusters are Replica Sets by default).
+- Set `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_BOOTSTRAP_PASSWORD` in the target environment before running `npm run replace-admin -- --dry-run` and `npm run replace-admin`.
+
 ## Seed Data
 
 The seed script (`scripts/seed.ts`) creates deterministic, idempotent demo data for local/test use.
@@ -122,3 +184,5 @@ Demo seeded accounts use emails under `@seed.mentorlagbe.dev` (see `scripts/seed
 - `npm run typecheck:seed` — type check app + scripts
 - `npm run seed` — run connected seed (tutors, students, tuitions, applications)
 - `npm run create-admin` — create/verify initial admin bootstrap account
+- `npm run replace-admin` — atomically replace the active admin account (`--dry-run` supported)
+- `npm test` — run unit/integration tests
