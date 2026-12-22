@@ -171,17 +171,47 @@ async function acquireLock(
             throw error;
         }
 
+        // Recover a stale lock, or a legacy/orphan reserved control doc left at the
+        // same reserved ID (no active lock lease). Never take over an active lock.
         const staleTakeover = await lockStore.findOneAndUpdate(
             {
                 _id: ADMIN_BOOTSTRAP_LOCK_ID,
-                kind: ADMIN_BOOTSTRAP_LOCK_KIND,
-                lockedAt: { $lt: staleCutoff },
+                $or: [
+                    { kind: ADMIN_BOOTSTRAP_LOCK_KIND, lockedAt: { $lt: staleCutoff } },
+                    { kind: { $ne: ADMIN_BOOTSTRAP_LOCK_KIND }, owner: { $exists: false } },
+                ],
             },
-            { $set: { lockedAt: new Date(), owner } },
+            { $set: { kind: ADMIN_BOOTSTRAP_LOCK_KIND, lockedAt: new Date(), owner } },
             { returnDocument: "after" },
         );
 
         if (!staleTakeover) {
+            // Defensive: a legacy role-guard doc at the old reserved ID has no email.
+            // Under a non-sparse unique users.email index that blocks inserting the
+            // lock doc (also no email). Only remove an orphan guard doc (no lock owner).
+            const legacyGuard = await lockStore.findOneAndDelete({
+                _id: ADMIN_ROLE_GUARD_ID,
+                kind: ADMIN_ROLE_GUARD_KIND,
+                owner: { $exists: false },
+            } as never);
+
+            if (legacyGuard) {
+                try {
+                    await lockStore.insertOne({
+                        _id: ADMIN_BOOTSTRAP_LOCK_ID,
+                        kind: ADMIN_BOOTSTRAP_LOCK_KIND,
+                        lockedAt: new Date(),
+                        owner,
+                    });
+                    return;
+                } catch (retryError: unknown) {
+                    const retryCode = (retryError as { code?: number }).code;
+                    if (retryCode !== 11000) {
+                        throw retryError;
+                    }
+                }
+            }
+
             throw new AdminReplacementError(
                 "Another admin bootstrap or replacement process is already running. Try again after it completes.",
             );
@@ -291,18 +321,26 @@ export async function executeAdminReplacement(params: {
         const session = startSession();
         try {
             await session.withTransaction(async () => {
-                // Serialize admin role transitions using the shared role guard doc.
-                await users.updateOne(
-                    { _id: ADMIN_ROLE_GUARD_ID },
+                // Serialize admin role transitions by asserting the already-acquired
+                // replacement/bootstrap lock doc inside the transaction.
+                // Reusing this lock (instead of upserting a second reserved doc)
+                // avoids E11000 on non-sparse unique users.email indexes because
+                // reserved docs intentionally have no email field.
+                const lockAssert = await users.updateOne(
                     {
-                        $set: {
-                            kind: ADMIN_ROLE_GUARD_KIND,
-                            updatedAt: new Date(),
-                        },
-                        $setOnInsert: { createdAt: new Date() },
+                        _id: ADMIN_BOOTSTRAP_LOCK_ID,
+                        kind: ADMIN_BOOTSTRAP_LOCK_KIND,
+                        owner,
                     },
-                    { upsert: true, session },
+                    { $set: { lockedAt: new Date() } },
+                    { session },
                 );
+
+                if (lockAssert.matchedCount !== 1) {
+                    throw new AdminReplacementError(
+                        "Admin replacement lock was lost or is owned by another process. No role changes were made.",
+                    );
+                }
 
                 const lockedTarget = await users.findOne(
                     { $and: [excludeReservedUserDocsFilter, { _id: targetId }] },

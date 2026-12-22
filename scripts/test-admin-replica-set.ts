@@ -487,9 +487,141 @@ async function main() {
         assert.equal(await users.findOne({ _id: ADMIN_BOOTSTRAP_LOCK_ID }), null);
         console.log("PASS Test F: Dry-run");
 
-        console.log("\n6/6 Real MongoDB Replica Set tests passed.");
-    } finally {
         await cleanupTestDocs();
+
+        // -----------------------------------------------------------------
+        // Test G: Non-sparse unique email index (production-like) does not conflict
+        // -----------------------------------------------------------------
+        try {
+            await users.dropIndex("users_email_uidx");
+        } catch {
+            // ignore if absent
+        }
+        await users.createIndex(
+            { email: 1 },
+            { unique: true, name: "users_email_uidx" },
+        );
+
+        const oldAdminG = new ObjectId();
+        const targetG = new ObjectId();
+        createdIds.push(oldAdminG, targetG);
+
+        await users.insertMany([
+            {
+                _id: oldAdminG,
+                name: "Old Admin G",
+                email: "old-g@example.test",
+                role: "admin",
+                plan: "free",
+                tokenVersion: 0,
+                createdAt: new Date(),
+            },
+            {
+                _id: targetG,
+                name: "Target G",
+                email: "target-g@example.test",
+                role: "student",
+                plan: "free",
+                tokenVersion: 0,
+                createdAt: new Date(),
+            },
+        ]);
+
+        const resG = await executeAdminReplacement({
+            db,
+            startSession: () => client.startSession(),
+            signUpEmail: async () => {
+                throw new Error("signUpEmail must not be called for existing target");
+            },
+            env: { ADMIN_EMAIL: "target-g@example.test" },
+        });
+
+        assert.equal(resG.status, "replaced");
+        assert.equal(resG.createdNewAccount, false);
+        assert.equal(await users.findOne({ _id: ADMIN_BOOTSTRAP_LOCK_ID }), null);
+        assert.equal(await users.findOne({ _id: ADMIN_ROLE_GUARD_ID }), null);
+        const adminsG = await users
+            .find({ ...excludeReservedUserDocsFilter, role: "admin" }, { projection: { _id: 1 } })
+            .toArray();
+        assert.equal(adminsG.length, 1);
+        assert.equal(adminsG[0]._id.toHexString(), targetG.toHexString());
+        console.log("PASS Test G: Non-sparse unique email index");
+
+        await cleanupTestDocs();
+
+        // -----------------------------------------------------------------
+        // Test H: Mismatched/stolen lock owner fails safely inside transaction
+        // -----------------------------------------------------------------
+        const oldAdminH = new ObjectId();
+        const targetH = new ObjectId();
+        createdIds.push(oldAdminH, targetH);
+
+        await users.insertMany([
+            {
+                _id: oldAdminH,
+                name: "Old Admin H",
+                email: "old-h@example.test",
+                role: "admin",
+                plan: "free",
+                tokenVersion: 3,
+                createdAt: new Date(),
+            },
+            {
+                _id: targetH,
+                name: "Target H",
+                email: "target-h@example.test",
+                role: "student",
+                plan: "free",
+                tokenVersion: 1,
+                createdAt: new Date(),
+            },
+        ]);
+
+        const stolenLockSession = (): ClientSession => {
+            const real = client.startSession();
+            const origWithTx = real.withTransaction.bind(real);
+            real.withTransaction = async (fn) => {
+                return origWithTx(async (s) => {
+                    // Simulate lock theft after tx starts but before role changes.
+                    await users.updateOne(
+                        { _id: ADMIN_BOOTSTRAP_LOCK_ID, kind: ADMIN_BOOTSTRAP_LOCK_KIND },
+                        { $set: { owner: "stolen-by-other-process" } },
+                        { session: s },
+                    );
+                    return fn(s);
+                });
+            };
+            return real;
+        };
+
+        await assert.rejects(
+            () =>
+                executeAdminReplacement({
+                    db,
+                    startSession: stolenLockSession,
+                    signUpEmail: async () => ({ user: null }),
+                    env: { ADMIN_EMAIL: "target-h@example.test" },
+                }),
+            (e: unknown) =>
+                e instanceof AdminReplacementError &&
+                /lock was lost|owned by another process/i.test(e.message),
+        );
+
+        assert.equal((await users.findOne({ _id: oldAdminH }))?.role, "admin");
+        assert.equal((await users.findOne({ _id: oldAdminH }))?.tokenVersion, 3);
+        assert.equal((await users.findOne({ _id: targetH }))?.role, "student");
+        assert.equal((await users.findOne({ _id: targetH }))?.tokenVersion, 1);
+        assert.equal(await users.findOne({ _id: ADMIN_BOOTSTRAP_LOCK_ID }), null);
+        console.log("PASS Test H: Mismatched lock owner fails safely");
+
+        console.log("\n8/8 Real MongoDB Replica Set tests passed.");
+    } finally {
+        await cleanupTestDocs().catch(() => {});
+        try {
+            await users.dropIndex("users_email_uidx");
+        } catch {
+            // ignore
+        }
         await client.close();
     }
 }

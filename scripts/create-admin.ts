@@ -10,6 +10,7 @@ import {
     isReservedAdminBootstrapLockId,
     type AdminBootstrapLockDoc,
 } from "../src/lib/admin-bootstrap-lock.js";
+import { ADMIN_ROLE_GUARD_ID, ADMIN_ROLE_GUARD_KIND } from "../src/lib/admin-role-guard.js";
 
 type SeedEnv = (typeof import("../src/config/env.js"))["env"];
 
@@ -181,24 +182,54 @@ const main = async (): Promise<void> => {
                 throw error;
             }
 
+            // Recover stale lock or legacy/orphan reserved control doc at same ID (no active lease).
             const staleTakeover = await lockStore.findOneAndUpdate(
                 {
                     _id: ADMIN_BOOTSTRAP_LOCK_ID,
-                    kind: ADMIN_BOOTSTRAP_LOCK_KIND,
-                    lockedAt: { $lt: staleCutoff },
+                    $or: [
+                        { kind: ADMIN_BOOTSTRAP_LOCK_KIND, lockedAt: { $lt: staleCutoff } },
+                        { kind: { $ne: ADMIN_BOOTSTRAP_LOCK_KIND }, owner: { $exists: false } },
+                    ],
                 },
-                { $set: { lockedAt: new Date(), owner } },
+                { $set: { kind: ADMIN_BOOTSTRAP_LOCK_KIND, lockedAt: new Date(), owner } },
                 { returnDocument: "after" },
             );
 
             if (!staleTakeover) {
-                fail(
-                    "Another admin bootstrap process is already running. Try again after it completes.",
-                );
-            }
+                const legacyGuard = await lockStore.findOneAndDelete({
+                    _id: ADMIN_ROLE_GUARD_ID,
+                    kind: ADMIN_ROLE_GUARD_KIND,
+                    owner: { $exists: false },
+                } as never);
 
-            lockOwner = owner;
-            logStep("Recovered a stale bootstrap lock.");
+                if (legacyGuard) {
+                    try {
+                        await lockStore.insertOne({
+                            _id: ADMIN_BOOTSTRAP_LOCK_ID,
+                            kind: ADMIN_BOOTSTRAP_LOCK_KIND,
+                            lockedAt: new Date(),
+                            owner,
+                        });
+                        lockOwner = owner;
+                        logStep("Recovered a legacy admin role guard lock document.");
+                    } catch (retryError: unknown) {
+                        const retryCode = (retryError as { code?: number }).code;
+                        if (retryCode !== 11000) {
+                            throw retryError;
+                        }
+                        fail(
+                            "Another admin bootstrap process is already running. Try again after it completes.",
+                        );
+                    }
+                } else {
+                    fail(
+                        "Another admin bootstrap process is already running. Try again after it completes.",
+                    );
+                }
+            } else {
+                lockOwner = owner;
+                logStep("Recovered a stale bootstrap lock.");
+            }
         }
 
         logStep("Bootstrap lock acquired.");

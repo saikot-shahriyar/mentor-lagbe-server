@@ -5,6 +5,7 @@ import {
     ADMIN_BOOTSTRAP_LOCK_ID,
     ADMIN_BOOTSTRAP_LOCK_KIND,
 } from "../src/lib/admin-bootstrap-lock.js";
+import { ADMIN_ROLE_GUARD_ID } from "../src/lib/admin-role-guard.js";
 import {
     AdminReplacementError,
     executeAdminReplacement,
@@ -32,6 +33,10 @@ function matchesFilter(doc: StoredDoc, filter: Record<string, unknown>): boolean
             if (!cond.every((sub) => matchesFilter(doc, sub as Record<string, unknown>))) return false;
             continue;
         }
+        if (key === "$or" && Array.isArray(cond)) {
+            if (!cond.some((sub) => matchesFilter(doc, sub as Record<string, unknown>))) return false;
+            continue;
+        }
         const val = doc[key];
         if (cond && typeof cond === "object" && !(cond instanceof ObjectId) && !(cond instanceof Date)) {
             const c = cond as Record<string, unknown>;
@@ -53,6 +58,10 @@ function matchesFilter(doc: StoredDoc, filter: Record<string, unknown>): boolean
                 if (!(val instanceof Date) || !(c.$lt instanceof Date) || val.getTime() >= c.$lt.getTime()) {
                     return false;
                 }
+            }
+            if ("$exists" in c) {
+                const exists = Object.prototype.hasOwnProperty.call(doc, key) && val !== undefined;
+                if (exists !== Boolean(c.$exists)) return false;
             }
             if ("$regex" in c && typeof c.$regex === "string") {
                 const flags = typeof c.$options === "string" ? c.$options : "";
@@ -91,8 +100,33 @@ function cloneDocs(docs: StoredDoc[]): StoredDoc[] {
     return docs.map((d) => ({ ...d }));
 }
 
-function createInMemoryHarness(initialUsers: StoredDoc[], opts?: { failInTransaction?: boolean; unsupportedTx?: boolean }) {
+function createInMemoryHarness(
+    initialUsers: StoredDoc[],
+    opts?: { failInTransaction?: boolean; unsupportedTx?: boolean; uniqueEmailIndex?: boolean },
+) {
     let docs: StoredDoc[] = cloneDocs(initialUsers);
+
+    const assertUniqueEmail = (candidate: StoredDoc, ignoreId?: ObjectId): void => {
+        if (!opts?.uniqueEmailIndex) return;
+        const candidateEmail = Object.prototype.hasOwnProperty.call(candidate, "email")
+            ? (candidate as { email?: unknown }).email
+            : undefined;
+        const key = candidateEmail === undefined ? null : candidateEmail;
+        for (const d of docs) {
+            if (ignoreId && d._id.equals(ignoreId)) continue;
+            const existingEmail = Object.prototype.hasOwnProperty.call(d, "email")
+                ? (d as { email?: unknown }).email
+                : undefined;
+            const existingKey = existingEmail === undefined ? null : existingEmail;
+            if (existingKey === key) {
+                const err = new Error(
+                    `E11000 duplicate key error collection: users index: users_email_uidx dup key: { email: ${String(key)} }`,
+                ) as Error & { code?: number };
+                err.code = 11000;
+                throw err;
+            }
+        }
+    };
 
     const collection = {
         async findOne(filter: Record<string, unknown>) {
@@ -112,6 +146,7 @@ function createInMemoryHarness(initialUsers: StoredDoc[], opts?: { failInTransac
                 err.code = 11000;
                 throw err;
             }
+            assertUniqueEmail(doc);
             docs.push({ ...doc });
             return { acknowledged: true, insertedId: doc._id };
         },
@@ -134,12 +169,20 @@ function createInMemoryHarness(initialUsers: StoredDoc[], opts?: { failInTransac
                 if (options?.upsert && filter._id instanceof ObjectId) {
                     const created: StoredDoc = { _id: filter._id };
                     applyUpdate(created, update, true);
+                    assertUniqueEmail(created);
                     docs.push(created);
                     return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1 };
                 }
                 return { matchedCount: 0, modifiedCount: 0, upsertedCount: 0 };
             }
+            const before = { ...docs[idx] };
             applyUpdate(docs[idx], update, false);
+            try {
+                assertUniqueEmail(docs[idx], docs[idx]._id);
+            } catch (err) {
+                docs[idx] = before;
+                throw err;
+            }
             return { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
         },
         async updateMany(filter: Record<string, unknown>, update: Record<string, unknown>) {
@@ -160,6 +203,12 @@ function createInMemoryHarness(initialUsers: StoredDoc[], opts?: { failInTransac
             if (idx === -1) return { deletedCount: 0 };
             docs.splice(idx, 1);
             return { deletedCount: 1 };
+        },
+        async findOneAndDelete(filter: Record<string, unknown>) {
+            const idx = docs.findIndex((d) => matchesFilter(d, filter));
+            if (idx === -1) return null;
+            const [deleted] = docs.splice(idx, 1);
+            return { ...deleted };
         },
     };
 
@@ -575,6 +624,146 @@ test("11b. Dry-run performs zero write operations (no insert/update/delete/lock)
     assert.equal(docs.length, 1);
     assert.equal(docs[0].role, "admin");
     assert.equal(docs[0].tokenVersion, 0);
+});
+
+test("11c. Replacement succeeds under non-sparse unique users.email index (no second missing-email reserved doc)", async () => {
+    const oldAdmin = {
+        _id: new ObjectId(),
+        name: "Old Admin",
+        email: "old@example.com",
+        role: "admin",
+        tokenVersion: 0,
+    } as StoredDoc;
+    const newId = new ObjectId();
+    let signUpCalled = false;
+
+    const h = createInMemoryHarness([oldAdmin], { uniqueEmailIndex: true });
+    const result = await executeAdminReplacement({
+        db: h.db,
+        startSession: h.startSession,
+        signUpEmail: async ({ name, email }) => {
+            signUpCalled = true;
+            h.getDocs().push({
+                _id: newId,
+                name,
+                email,
+                role: "student",
+                plan: "free",
+                tokenVersion: 0,
+                createdAt: new Date(),
+            });
+            return { user: { id: newId.toHexString() } };
+        },
+        env: {
+            ADMIN_NAME: "New Admin",
+            ADMIN_EMAIL: "new@example.com",
+            ADMIN_BOOTSTRAP_PASSWORD: "StrongPassword123",
+        },
+    });
+
+    assert.equal(signUpCalled, true);
+    assert.equal(result.status, "replaced");
+    assert.equal(result.createdNewAccount, true);
+    assert.equal(result.demotedCount, 1);
+
+    // No lock/guard/orphan reserved docs remain, and only one missing-email doc was never persisted.
+    assert.equal(
+        h.getDocs().some((d) => (d as { kind?: string }).kind === ADMIN_BOOTSTRAP_LOCK_KIND),
+        false,
+    );
+    assert.equal(
+        h.getDocs().some((d) => (d as { _id: ObjectId })._id.equals(ADMIN_ROLE_GUARD_ID)),
+        false,
+    );
+});
+
+test("11d. Mismatched lock owner inside transaction fails safely and rolls back role changes", async () => {
+    const oldAdmin = {
+        _id: new ObjectId(),
+        name: "Old Admin",
+        email: "old@example.com",
+        role: "admin",
+        tokenVersion: 2,
+    } as StoredDoc;
+    const target = {
+        _id: new ObjectId(),
+        name: "Target Student",
+        email: "target@example.com",
+        role: "student",
+        tokenVersion: 1,
+    } as StoredDoc;
+
+    const h = createInMemoryHarness([oldAdmin, target], { uniqueEmailIndex: true });
+    const originalStart = h.startSession;
+    const startSession = (): ClientSession => {
+        const real = originalStart();
+        const orig = (real as unknown as { withTransaction: (fn: () => Promise<void>) => Promise<void> }).withTransaction.bind(real);
+        (real as unknown as { withTransaction: (fn: () => Promise<void>) => Promise<void> }).withTransaction = async (fn: () => Promise<void>) => {
+            return orig(async () => {
+                // Simulate lock theft after tx start: change owner.
+                const lock = h.getDocs().find((d) => (d as { kind?: string }).kind === ADMIN_BOOTSTRAP_LOCK_KIND) as
+                    | (StoredDoc & { owner?: string })
+                    | undefined;
+                if (lock) {
+                    lock.owner = "stolen-by-other-process";
+                }
+                await fn();
+            });
+        };
+        return real;
+    };
+
+    await assert.rejects(
+        () =>
+            executeAdminReplacement({
+                db: h.db,
+                startSession,
+                signUpEmail: async () => ({ user: null }),
+                env: { ADMIN_EMAIL: "target@example.com" },
+            }),
+        (e: unknown) => e instanceof AdminReplacementError && /lock was lost|owned by another process/i.test(e.message),
+    );
+
+    const oldAfter = h.getDocs().find((d) => d._id.equals(oldAdmin._id)) as StoredDoc & { role: string; tokenVersion: number };
+    const targetAfter = h.getDocs().find((d) => d._id.equals(target._id)) as StoredDoc & { role: string; tokenVersion: number };
+    assert.equal(oldAfter.role, "admin");
+    assert.equal(oldAfter.tokenVersion, 2);
+    assert.equal(targetAfter.role, "student");
+    assert.equal(targetAfter.tokenVersion, 1);
+    assert.equal(
+        h.getDocs().some((d) => (d as { kind?: string }).kind === ADMIN_BOOTSTRAP_LOCK_KIND),
+        false,
+    );
+});
+
+test("11e. Acquire lock recovers when legacy orphan guard doc blocks non-sparse unique email index", async () => {
+    const oldAdmin = {
+        _id: new ObjectId(),
+        name: "Old Admin",
+        email: "old@example.com",
+        role: "admin",
+        tokenVersion: 0,
+    } as StoredDoc;
+    const target = {
+        _id: new ObjectId(),
+        name: "Target",
+        email: "target@example.com",
+        role: "student",
+        tokenVersion: 0,
+    } as StoredDoc;
+    const legacyGuard = { _id: ADMIN_ROLE_GUARD_ID, kind: "admin_role_guard", createdAt: new Date(), updatedAt: new Date() } as StoredDoc;
+
+    const h = createInMemoryHarness([oldAdmin, target, legacyGuard], { uniqueEmailIndex: true });
+    const result = await executeAdminReplacement({
+        db: h.db,
+        startSession: h.startSession,
+        signUpEmail: async () => ({ user: null }),
+        env: { ADMIN_EMAIL: "target@example.com" },
+    });
+
+    assert.equal(result.status, "replaced");
+    assert.equal(h.getDocs().some((d) => d._id.equals(ADMIN_ROLE_GUARD_ID)), false);
+    assert.equal(h.getDocs().some((d) => (d as { kind?: string }).kind === ADMIN_BOOTSTRAP_LOCK_KIND), false);
 });
 
 test("12. verifyToken rejects missing/malformed Authorization header with 401", async () => {

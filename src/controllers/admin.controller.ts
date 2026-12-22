@@ -3,7 +3,8 @@ import { MongoServerError, ObjectId } from "mongodb";
 import { z } from "zod";
 
 import { getDB, mongoClient } from "../config/db.js";
-import { ADMIN_ROLE_GUARD_ID, ADMIN_ROLE_GUARD_KIND } from "../lib/admin-role-guard.js";
+import { ADMIN_BOOTSTRAP_LOCK_ID } from "../lib/admin-bootstrap-lock.js";
+import { ADMIN_ROLE_GUARD_KIND } from "../lib/admin-role-guard.js";
 import {
     excludeReservedUserDocsFilter,
     isReservedUserDocId,
@@ -250,18 +251,19 @@ export async function updateAdminUserRole(
             await session.withTransaction(async () => {
                 const users = db.collection<UserDocument>("users");
 
-                // Serialize admin role changes by contending on a shared guard
-                // document in the users collection. This prevents write skew where
-                // two concurrent demotions both observe two admins and each demotes
-                // a different one, leaving zero admins.
+                // Serialize admin role changes by contending on a single shared reserved
+                // control document in users. Reuse the bootstrap-lock ID so this never
+                // inserts a second missing-email reserved doc under the non-sparse unique
+                // users.email index. Only set kind on insert to avoid clobbering an active
+                // replacement/bootstrap lock.
                 await users.updateOne(
-                    { _id: ADMIN_ROLE_GUARD_ID },
+                    { _id: ADMIN_BOOTSTRAP_LOCK_ID },
                     {
-                        $set: {
+                        $set: { updatedAt: new Date() },
+                        $setOnInsert: {
                             kind: ADMIN_ROLE_GUARD_KIND,
-                            updatedAt: new Date(),
+                            createdAt: new Date(),
                         },
-                        $setOnInsert: { createdAt: new Date() },
                     },
                     { upsert: true, session },
                 );
