@@ -1,188 +1,190 @@
 # MentorLagbe Server
 
-Backend API for **MentorLagbe**, a smart tuition and mentorship platform that connects students with verified tutors.
+Backend API for **MentorLagbe**, a smart tuition and mentorship platform connecting students with tutors.
 
-The server handles authentication, tuition listings, applications, Stripe subscriptions/payments, and platform statistics. The frontend lives in a separate repository (`MentorLagbe-client`).
+The server manages authentication, users, tuition listings, applications, Admin operations, and Stripe subscriptions.
+
+**Client Repository:** [MentorLagbe Client](https://github.com/saikot-shahriyar/mentor-lagbe-client)
 
 ## Tech Stack
 
-- **Runtime:** Node.js
-- **Framework:** Express 5
-- **Language:** TypeScript
-- **Database:** MongoDB (Native Driver)
-- **Authentication:** BetterAuth (MongoDB adapter) + JWT for protected API authorization
-- **Validation:** Zod
-- **Payments:** Stripe Checkout + webhooks
-- **Image uploads:** ImgBB
-- **Dev runner:** tsx
+- Node.js, Express 5, TypeScript
+- MongoDB Native Driver
+- BetterAuth and JWT
+- Zod
+- Stripe Checkout and Webhooks
+- ImgBB API
 
-## Setup
+## Features
 
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-2. Create your server env file:
-   ```bash
-   cp .env.example .env
-   ```
-3. Fill in the required values in `.env` (MongoDB, BetterAuth, JWT, Stripe/ImgBB as needed).
-4. Start the server:
-   ```bash
-   npm run dev
-   ```
+- Role-based authentication: Student, Tutor, and Admin.
+- JWT-protected APIs with role-based authorization.
+- Tuition creation, management, approval, and rejection.
+- Student applications and Tutor applicant management.
+- Admin dashboard APIs for users, platform statistics, tuitions, and transactions.
+- Stripe Pro subscriptions for Students and Tutors.
+- ImgBB image upload support.
+- Secure Admin bootstrap and replacement scripts.
 
-## Environment Variables
+## Getting Started
 
-See `.env.example` for the full list. Important notes:
+### 1. Clone the repository
 
-- Keep real secrets only in `.env` (never commit `.env`).
-- `ADMIN_BOOTSTRAP_PASSWORD` is server-only and must never be exposed to frontend/client code or API responses.
-- Stripe is **Test Mode only** in this project. Use only server-side Stripe **test** credentials (`sk_test_...`, `whsec_...` from a Test Mode webhook endpoint). Do **not** use live keys.
+```bash
+git clone https://github.com/saikot-shahriyar/mentor-lagbe-server.git
+cd mentor-lagbe-server
+```
 
-## Stripe (Test Mode Only)
+### 2. Install dependencies
 
-This project supports **Stripe Test Mode only** (no Live Mode support).
+```bash
+npm install
+```
 
-- **Checkout:** `POST /api/payments/checkout` (authenticated student/tutor) creates a Stripe Checkout Session using server-side test credentials.
-- **Prices (server-controlled):** Tutor Pro = `$15/month` (1500 USD cents), Student Pro = `$10/month` (1000 USD cents). The client cannot set price/amount.
-- **Webhook:** `POST /api/payments/webhook` uses `express.raw()` for signature verification. Signature verification is mandatory (`STRIPE_WEBHOOK_SECRET`).
-- **Test-mode enforcement:** server rejects non-test secret keys (`sk_test_...` required) and rejects webhook events where `livemode !== false`. Unverified/invalid/live-mode events never upgrade plans or create successful payment records.
-- **Plan activation:** user plan/subscription state is updated only from verified Stripe webhook events (not from client redirect success alone).
-- **Deployment (Test Mode):** set `STRIPE_SECRET_KEY` (test) and `STRIPE_WEBHOOK_SECRET` (test endpoint secret) in the deployed backend environment. The deployed production website can still complete a Stripe **Test** Checkout when test keys are configured.
-- **Testing:** use Stripe test cards (e.g. `4242 4242 4242 4242`) and Stripe CLI/Dashboard test webhooks. No live payments are supported.
+### 3. Configure environment variables
 
-## Initial Admin Bootstrap
+Create a `.env` file from the example:
 
-The project includes a **server-side admin bootstrap script** (no public admin signup API).
+```bash
+cp .env.example .env
+```
 
-### Configure these variables in `.env`
+Configure the required MongoDB, BetterAuth, JWT, Stripe, ImgBB, and other environment variables.
+
+For local development:
+
+```env
+NODE_ENV=development
+```
+
+Never commit `.env` or expose secret credentials.
+
+### 4. Start the development server
+
+```bash
+npm run dev
+```
+
+## Database
+
+The application uses MongoDB with four application collections:
+
+- `users`
+- `tuitions`
+- `applications`
+- `payments`
+
+BetterAuth also manages its authentication-related collections.
+
+## Admin Account
+
+The project includes secure server-side Admin bootstrap and replacement scripts.
+
+Configure these variables privately in `.env`:
 
 ```env
 ADMIN_NAME=Admin
-ADMIN_EMAIL=helloadmin@mentorlagbe.com
-ADMIN_BOOTSTRAP_PASSWORD=gugu2hhhUYbl
+ADMIN_EMAIL=your-admin-email@example.com
+ADMIN_BOOTSTRAP_PASSWORD=your-strong-password
 ```
 
-### How it works
+Create an initial Admin:
 
-- Run the script manually:
-  ```bash
-  npm run create-admin
-  ```
-- The script loads/validates the required admin env vars and connects to MongoDB.
-- If an admin already exists (same configured email or another existing admin), it makes **no destructive changes** and exits safely.
-- If the configured email already belongs to a non-admin user, it **refuses** to overwrite/promote it automatically.
-- If no admin exists, it creates the account through BetterAuth's server-side signup flow (so password hashing/auth format stays compatible), then assigns `role=admin` and `plan=free` via trusted server-side DB update.
-- A temporary bootstrap lock document is used in the `users` collection to prevent duplicate bootstrap races; it is cleaned up.
-- The script never prints the admin password.
-
-### Sign in (Admin)
-
-- Use the configured `ADMIN_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` on the normal sign-in flow.
-- After sign-in, the account should have the `admin` role and can access admin-only APIs (protected by JWT + admin role middleware).
-- **Do not publish real admin credentials in README, commits, screenshots, or GitHub issues.**
-
-## Admin Replacement
-
-To safely replace the current Admin account with a new Admin account (without deleting the old Admin or leaving the database without an Admin):
-
-### Required environment variables
-
-Set these in `.env` (or your target environment):
-
-```env
-ADMIN_NAME=Admin
-ADMIN_EMAIL=helloadmin@mentorlagbe.com
-ADMIN_BOOTSTRAP_PASSWORD=gugu2hhhUYbl
+```bash
+npm run create-admin
 ```
 
-- If `ADMIN_EMAIL` does **not** exist in `users`, `ADMIN_NAME` and `ADMIN_BOOTSTRAP_PASSWORD` are required; the script creates the account through BetterAuth (`auth.api.signUpEmail`) so the password is hashed securely.
-- If `ADMIN_EMAIL` **already** exists (for example, registered via `/sign-up`), its password is **never** overwritten; only `ADMIN_EMAIL` is required.
-- Changing `.env` alone does **not** update existing MongoDB accounts; you must run the replacement script explicitly.
+Preview an Admin replacement:
 
-### How to run
+```bash
+npm run replace-admin -- --dry-run
+```
 
-1. Preview changes safely without modifying the database:
-   ```bash
-   npm run replace-admin -- --dry-run
-   ```
-2. Run the replacement interactively (requires `YES` in development, or typing `DB_NAME` in production):
-   ```bash
-   npm run replace-admin
-   ```
+Execute an Admin replacement:
 
-### What it guarantees
+```bash
+npm run replace-admin
+```
 
-- Uses a MongoDB transaction (and `ADMIN_ROLE_GUARD_ID` + `ADMIN_BOOTSTRAP_LOCK_ID`) to promote the target account to `admin`, demote all other admins to `student`, and increment `tokenVersion` on changed accounts.
-- Fails safely if the MongoDB deployment does not support transactions (replica set or `mongos` required).
-- Ensures exactly **one** `admin` account remains and immediately invalidates old Admin JWTs via `tokenVersion`.
+The replacement process uses database transactions, protects against accidental loss of the last Admin, and invalidates previous Admin tokens.
 
-### Verification & recovery
+**Security:** Never publish actual Admin passwords or production credentials in this repository.
 
-1. **Verify new Admin:** Sign in on the frontend `/sign-in` with the new `ADMIN_EMAIL` and password, navigate to `/dashboard/admin`, and confirm `/api/admin/stats` succeeds.
-2. **Verify old Admin demoted:** Any existing session/JWT for the previous Admin will receive `401`/`403` on `/api/admin/*`, and signing in again shows the `Student` role.
-3. **Recovery if interrupted:** If BetterAuth created the new account as `student` before a transaction failure, re-running `npm run replace-admin` will detect the existing account, skip signup (leaving its password intact), and complete the atomic role replacement.
+## Stripe Payments
 
-### Isolated MongoDB Atlas Replica Set Testing
+The project currently supports **Stripe Test Mode only**.
 
-MongoDB transactions require a Replica Set or `mongos`. To verify real Replica Set transactions against the dedicated `mentorlagbe_admin_test` database (never the production database):
+- Tutor Pro: $15
+- Student Pro: $10
+- Checkout: `/api/payments/checkout`
+- Webhook: `/api/payments/webhook`
 
-1. Configure a dedicated Atlas database user with `readWrite` privileges **only** on `mentorlagbe_admin_test` (and restrict Network Access to your testing IP).
-2. Add the test connection string to a gitignored `.env.test` file (do **not** replace `MONGODB_URI`):
-   ```env
-   TEST_MONGODB_REPLICA_URI=mongodb+srv://<test-user>:<test-password>@<cluster-host>/mentorlagbe_admin_test?retryWrites=true&w=majority
-   TEST_MONGODB_DB_NAME=mentorlagbe_admin_test
-   ```
-3. Run the Replica Set verification suite:
-   ```bash
-   npm run test:replica
-   ```
-4. **Isolation & Cleanup:** The script fails closed if `TEST_MONGODB_REPLICA_URI` is missing, matches `MONGODB_URI`, omits/mismatches the `mentorlagbe_admin_test` database, or if production `DB_NAME` is missing or equals `mentorlagbe_admin_test`. It cleans up only the synthetic test documents it created in `users`.
+Subscription activation and payment records are handled through verified Stripe webhook events.
 
-### Production Execution Prerequisites
-
-- Production MongoDB must be a Replica Set (MongoDB Atlas clusters are Replica Sets by default).
-- Set `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_BOOTSTRAP_PASSWORD` in the target environment before running `npm run replace-admin -- --dry-run` and `npm run replace-admin`.
+Use Stripe test credentials and test cards. Live payments are not supported.
 
 ## Seed Data
 
-The seed script (`scripts/seed.ts`) creates deterministic, idempotent demo data for local/test use.
+Generate connected demo data for local or test environments:
 
-### What it seeds
-- **4 Tutor users** (2 Pro, 2 Free) — created via BetterAuth signup (compatible auth records)
-- **8 Student users** (Free) — created via BetterAuth signup (compatible auth records)
-- **12 approved, active tuition listings** (linked to seeded tutors)
-- **18 sample applications** (linked to seeded students + seeded tuitions)
+```bash
+npm run seed
+```
 
-### Relationships
-- Each application references a real seeded tuition (`tuitionId`) and copies that tuition's `tuitionTitle`, `subject`, `monthlyFee`, and `tutorEmail`.
-- Each application references a real seeded student and uses that student's `name`, `email`, and `phone`.
-- Applications include mixed valid statuses (`pending`, `accepted`, `rejected`) and realistic schedules/notes.
-- The same student may apply to multiple different tuitions; the same student cannot be seeded twice for the same tuition.
+The seed script creates:
 
-### Safe/idempotent behavior
-- No destructive collection-wide deletes.
-- Re-running the seed updates only deterministic seed records (fixed IDs/keys) and does not duplicate tutors/students/tuitions/applications.
-- Existing non-seed user/application data is not overwritten/deleted.
+- 4 Tutor accounts
+- 8 Student accounts
+- 12 approved and active tuition listings
+- 18 sample applications
 
-### Run the seed
-1. Configure `.env` for a local/test database (never production unless intentionally intended).
-2. Set a strong `SEED_USER_PASSWORD` (min 8 chars). Demo seeded tutor/student accounts use this password for local sign-in.
-3. Run:
-   ```bash
-   npm run seed
-   ```
+The script uses deterministic records and avoids deleting unrelated data.
 
-Demo seeded accounts use emails under `@seed.mentorlagbe.dev` (see `scripts/seed.ts`). Do not use/publish real production credentials.
+Set `SEED_USER_PASSWORD` in `.env` before running it. Never run seed operations against production unintentionally.
 
-## Other Scripts
+## Testing
 
-- `npm run dev` — start development server
-- `npm run build` — TypeScript build
-- `npm run typecheck` — type check
-- `npm run typecheck:seed` — type check app + scripts
-- `npm run seed` — run connected seed (tutors, students, tuitions, applications)
-- `npm run create-admin` — create/verify initial admin bootstrap account
-- `npm run replace-admin` — atomically replace the active admin account (`--dry-run` supported)
-- `npm test` — run unit/integration tests
+Run the automated test suite:
+
+```bash
+npm test
+```
+
+Run the real MongoDB Replica Set integration tests:
+
+```bash
+npm run test:replica
+```
+
+The replica-set tests require a separate `.env.test` configuration and use the isolated `mentorlagbe_admin_test` database. They must never target the production database.
+
+## Available Scripts
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Start development server |
+| `npm run build` | Build the TypeScript project |
+| `npm start` | Start the production server |
+| `npm run typecheck` | Check application types |
+| `npm run typecheck:seed` | Check application and script types |
+| `npm test` | Run automated tests |
+| `npm run test:replica` | Run MongoDB Replica Set tests |
+| `npm run seed` | Generate demo data |
+| `npm run create-admin` | Bootstrap an Admin account |
+| `npm run replace-admin` | Safely replace the Admin account |
+
+## Environment Files
+
+- `.env` — Local server configuration and secrets.
+- `.env.test` — Isolated MongoDB Replica Set test configuration.
+- `.env.example` — Example environment variable names and placeholders.
+
+Keep all real credentials private and out of version control.
+
+## Admin Access for Evaluation
+
+Admin login credentials should be provided separately and securely for project evaluation.
+
+## License
+
+This project was developed as part of a full-stack web development assignment.
