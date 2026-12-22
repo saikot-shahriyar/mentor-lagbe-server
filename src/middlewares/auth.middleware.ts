@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 
 import { getDB } from "../config/db.js";
 import { verifyAuthJwt } from "../lib/jwt-verifier.js";
+import { isReservedUserDocId } from "../lib/reserved-user-docs.js";
 
 export type AuthRole = "student" | "tutor" | "admin";
 
@@ -69,7 +70,7 @@ export async function verifyToken(
         const verifiedPayload = await verifyAuthJwt(token);
         const userId = typeof verifiedPayload.sub === "string" ? verifiedPayload.sub : "";
         const objectId = toObjectId(userId);
-        if (!objectId) {
+        if (!objectId || isReservedUserDocId(objectId)) {
             unauthorized(res);
             return;
         }
