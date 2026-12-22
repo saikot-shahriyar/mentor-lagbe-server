@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx scripts/test-image-validation.ts && tsx scripts/test-admin-replacement.ts",
+    "test": "tsx scripts/test-image-validation.ts && tsx scripts/test-admin-replacement.ts && tsx scripts/test-admin-replacement-dryrun.ts",
     "test:replica": "tsx scripts/test-admin-replica-set.ts",
     "dev": "tsx watch src/server.ts",
     "build": "tsc",

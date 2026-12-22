@@ -7,6 +7,11 @@ export const db: Db = mongoClient.db(env.DB_NAME);
 let connected = false;
 let indexesEnsured = false;
 
+export function __resetConnectionStateForTests(): void {
+    connected = false;
+    indexesEnsured = false;
+}
+
 export async function ensureDbIndexes(database: Db = db): Promise<void> {
     if (indexesEnsured) return;
 
@@ -36,14 +41,16 @@ export async function ensureDbIndexes(database: Db = db): Promise<void> {
     }
 }
 
-export async function connectDB(): Promise<Db> {
+export async function connectDB(options?: { ensureIndexes?: boolean }): Promise<Db> {
     if (!connected) {
         await mongoClient.connect();
         connected = true;
         console.log(`MongoDB connected: ${env.DB_NAME}`);
     }
 
-    await ensureDbIndexes(db);
+    if (options?.ensureIndexes !== false) {
+        await ensureDbIndexes(db);
+    }
     return db;
 }
 

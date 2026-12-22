@@ -473,9 +473,13 @@ test("11. Dry-run previews replacement without mutating database or leaving lock
     ]);
 
     let signUpCalled = false;
+    let startSessionCalled = false;
     const res = await executeAdminReplacement({
         db: h.db,
-        startSession: h.startSession,
+        startSession: () => {
+            startSessionCalled = true;
+            return h.startSession();
+        },
         signUpEmail: async () => {
             signUpCalled = true;
             return { user: { id: new ObjectId().toHexString() } };
@@ -489,11 +493,88 @@ test("11. Dry-run previews replacement without mutating database or leaving lock
     });
 
     assert.equal(signUpCalled, false);
+    assert.equal(startSessionCalled, false);
     assert.equal(res.status, "dry_run");
     assert.equal(res.createdNewAccount, true);
     assert.equal(res.demotedCount, 1);
     assert.equal(h.getDocs().length, 1);
     assert.equal(h.getDocs()[0].role, "admin");
+    assert.equal(h.getDocs()[0].tokenVersion, 0);
+    assert.equal(
+        h.getDocs().some((d) => (d as { kind?: string }).kind === ADMIN_BOOTSTRAP_LOCK_KIND),
+        false,
+    );
+});
+
+test("11b. Dry-run performs zero write operations (no insert/update/delete/lock)", async () => {
+    const oldAdminId = new ObjectId();
+    let writeCount = 0;
+    const docs: StoredDoc[] = [
+        { _id: oldAdminId, email: "admin@mentorlagbe.com", role: "admin", tokenVersion: 0 },
+    ];
+
+    const collection = {
+        async findOne(filter: Record<string, unknown>) {
+            const found = docs.find((d) => matchesFilter(d, filter));
+            return found ? { ...found } : null;
+        },
+        find(filter: Record<string, unknown>) {
+            return {
+                async toArray() {
+                    return docs.filter((d) => matchesFilter(d, filter)).map((d) => ({ ...d }));
+                },
+            };
+        },
+        async insertOne() {
+            writeCount += 1;
+            throw new Error("insertOne must not be called in dry-run");
+        },
+        async findOneAndUpdate() {
+            writeCount += 1;
+            throw new Error("findOneAndUpdate must not be called in dry-run");
+        },
+        async updateOne() {
+            writeCount += 1;
+            throw new Error("updateOne must not be called in dry-run");
+        },
+        async updateMany() {
+            writeCount += 1;
+            throw new Error("updateMany must not be called in dry-run");
+        },
+        async deleteOne() {
+            writeCount += 1;
+            throw new Error("deleteOne must not be called in dry-run");
+        },
+    };
+
+    const db = {
+        collection: (name: string) => {
+            assert.equal(name, "users");
+            return collection;
+        },
+    } as unknown as Db;
+
+    const res = await executeAdminReplacement({
+        db,
+        startSession: () => {
+            throw new Error("startSession must not be called in dry-run");
+        },
+        signUpEmail: async () => {
+            throw new Error("signUpEmail must not be called in dry-run");
+        },
+        env: {
+            ADMIN_NAME: "New Admin",
+            ADMIN_EMAIL: "newadmin@mentorlagbe.com",
+            ADMIN_BOOTSTRAP_PASSWORD: "StrongPassword123",
+        },
+        dryRun: true,
+    });
+
+    assert.equal(res.status, "dry_run");
+    assert.equal(writeCount, 0);
+    assert.equal(docs.length, 1);
+    assert.equal(docs[0].role, "admin");
+    assert.equal(docs[0].tokenVersion, 0);
 });
 
 test("12. verifyToken rejects missing/malformed Authorization header with 401", async () => {

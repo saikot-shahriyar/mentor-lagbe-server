@@ -107,7 +107,10 @@ const main = async (): Promise<void> => {
     let dbConnected = false;
 
     try {
-        await connectDB();
+        if (dryRun) {
+            logStep("Skipping index initialization in dry-run mode (read-only).");
+        }
+        await connectDB({ ensureIndexes: !dryRun });
         dbConnected = true;
 
         const result = await executeAdminReplacement({
